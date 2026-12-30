@@ -1,0 +1,9 @@
+{
+  "assets.sha256": "25ca19ec132f0c09beb69e1b993b0c3f0a3b521f7bc1523fd6fc8fad2a78859e",
+  "nominal.yaml": "df44d0aff4023c539571bcee13049d33e995cef022d361fd65896a9f27b004f0",
+  "trace": "069bf1f7e7a9de8f329e2a32d7f2bc3846a76cd6294a9ee51410e6c38502c67f",
+  "mean_mm": [
+    48.00775,
+    21.93093
+  ]
+}

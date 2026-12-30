@@ -1,0 +1,5 @@
+<mujoco model="phase_one">
+  <include file="robot.xml"/>
+  <option timestep="0.002"/>
+  <worldbody><geom name="ground" material="floor_mat" type="plane" size="0 0 0.1"/></worldbody>
+</mujoco>

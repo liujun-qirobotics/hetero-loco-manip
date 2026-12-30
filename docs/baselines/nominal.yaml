@@ -1,0 +1,8 @@
+phase_one:
+  ros__parameters:
+    scene: home
+    viewer: false
+    mount_x_m: 0.0
+    mpc_backend: ocs2
+    residual_model: nominal
+    orientation_weight: 0.0

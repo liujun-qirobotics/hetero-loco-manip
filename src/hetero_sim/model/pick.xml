@@ -1,0 +1,7 @@
+<mujoco model="Residential tabletop pick and place">
+  <include file="home.xml"/>
+  <include file="home/pick_objects.xml"/>
+  <worldbody>
+    <geom name="work_surface" type="box" pos=".83 0 .12" size=".20 .39 .12" rgba=".52 .41 .30 1"/>
+  </worldbody>
+</mujoco>

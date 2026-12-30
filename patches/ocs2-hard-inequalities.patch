@@ -1,0 +1,93 @@
+diff --git a/mpc/ocs2_sqp/hpipm_colcon/include/hpipm_colcon/HpipmInterface.h b/mpc/ocs2_sqp/hpipm_colcon/include/hpipm_colcon/HpipmInterface.h
+index f4efdb2..5c84502 100644
+--- a/mpc/ocs2_sqp/hpipm_colcon/include/hpipm_colcon/HpipmInterface.h
++++ b/mpc/ocs2_sqp/hpipm_colcon/include/hpipm_colcon/HpipmInterface.h
+@@ -84,7 +84,7 @@ class HpipmInterface {
+    */
+   hpipm_status solve(const vector_t& x0, std::vector<VectorFunctionLinearApproximation>& dynamics,
+                      std::vector<ScalarFunctionQuadraticApproximation>& cost, std::vector<VectorFunctionLinearApproximation>* constraints,
+-                     vector_array_t& stateTrajectory, vector_array_t& inputTrajectory, bool verbose = false);
++                     vector_array_t& stateTrajectory, vector_array_t& inputTrajectory, bool verbose = false, bool lowerBoundsOnly = false);
+ 
+   /**
+    * Return the Riccati cost-to-go for the previously solved problem.
+diff --git a/mpc/ocs2_sqp/hpipm_colcon/src/HpipmInterface.cpp b/mpc/ocs2_sqp/hpipm_colcon/src/HpipmInterface.cpp
+index 82b073f..bb5618c 100644
+--- a/mpc/ocs2_sqp/hpipm_colcon/src/HpipmInterface.cpp
++++ b/mpc/ocs2_sqp/hpipm_colcon/src/HpipmInterface.cpp
+@@ -178,7 +178,7 @@ class HpipmInterface::Impl {
+ 
+   hpipm_status solve(const vector_t& x0, std::vector<VectorFunctionLinearApproximation>& dynamics,
+                      std::vector<ScalarFunctionQuadraticApproximation>& cost, std::vector<VectorFunctionLinearApproximation>* constraints,
+-                     vector_array_t& stateTrajectory, vector_array_t& inputTrajectory, bool verbose) {
++                     vector_array_t& stateTrajectory, vector_array_t& inputTrajectory, bool verbose, bool lowerBoundsOnly) {
+     const int N = ocpSize_.numStages;
+     verifySizes(x0, dynamics, cost, constraints);
+ 
+@@ -295,6 +295,15 @@ class HpipmInterface::Impl {
+     // === Set and solve ===
+     d_ocp_qp_set_all(AA.data(), BB.data(), bb.data(), QQ.data(), SS.data(), RR.data(), qq.data(), rr.data(), hidxbx, hlbx, hubx, hidxbu,
+                      hlbu, hubu, CC.data(), DD.data(), llg.data(), uug.data(), hZl, hZu, hzl, hzu, hidxs, hidxs_rev, hlls, hlus, &qp_);
++    if (constraints) {
++      for (int k = 0; k <= N; ++k) {
++        const auto rows = (*constraints)[k].f.size();
++        if (rows) {
++          vector_t mask = vector_t::Constant(rows, lowerBoundsOnly ? 0.0 : 1.0);
++          d_ocp_qp_set_ug_mask(k, mask.data(), &qp_);
++        }
++      }
++    }
+     d_ocp_qp_ipm_solve(&qp_, &qpSol_, &arg_, &workspace_);
+ 
+     if (verbose) {
+@@ -548,8 +557,8 @@ void HpipmInterface::resize(OcpSize ocpSize) {
+ hpipm_status HpipmInterface::solve(const vector_t& x0, std::vector<VectorFunctionLinearApproximation>& dynamics,
+                                    std::vector<ScalarFunctionQuadraticApproximation>& cost,
+                                    std::vector<VectorFunctionLinearApproximation>* constraints, vector_array_t& stateTrajectory,
+-                                   vector_array_t& inputTrajectory, bool verbose) {
+-  return pImpl_->solve(x0, dynamics, cost, constraints, stateTrajectory, inputTrajectory, verbose);
++                                   vector_array_t& inputTrajectory, bool verbose, bool lowerBoundsOnly) {
++  return pImpl_->solve(x0, dynamics, cost, constraints, stateTrajectory, inputTrajectory, verbose, lowerBoundsOnly);
+ }
+ 
+ std::vector<ScalarFunctionQuadraticApproximation> HpipmInterface::getRiccatiCostToGo(const VectorFunctionLinearApproximation& dynamics0,
+diff --git a/mpc/ocs2_sqp/ocs2_sqp/src/SqpSolver.cpp b/mpc/ocs2_sqp/ocs2_sqp/src/SqpSolver.cpp
+index 12ce38f..3b44200 100644
+--- a/mpc/ocs2_sqp/ocs2_sqp/src/SqpSolver.cpp
++++ b/mpc/ocs2_sqp/ocs2_sqp/src/SqpSolver.cpp
+@@ -296,7 +296,34 @@ namespace ocs2 {
+         auto &deltaUSol = solution.deltaUSol;
+         hpipm_status status;
+         const bool hasStateInputConstraints = !ocpDefinitions_.front().equalityConstraintPtr->empty();
+-        if (hasStateInputConstraints && !settings_.projectStateInputEqualityConstraints) {
++        const auto& problem = ocpDefinitions_.front();
++        if (!problem.inequalityConstraintPtr->empty() || !problem.stateInequalityConstraintPtr->empty() ||
++            !problem.finalInequalityConstraintPtr->empty()) {
++            if (hasStateInputConstraints || !problem.stateEqualityConstraintPtr->empty() ||
++                !problem.finalEqualityConstraintPtr->empty() || !problem.preJumpEqualityConstraintPtr->empty() ||
++                !problem.preJumpInequalityConstraintPtr->empty()) {
++                throw std::runtime_error("This hard-inequality adapter requires a continuous problem without equality constraints");
++            }
++            auto rows = stateIneqConstraints_;
++            for (size_t k = 0; k < dynamics_.size(); ++k) {
++                const auto& s = stateIneqConstraints_[k];
++                const auto& u = stateInputIneqConstraints_[k];
++                rows[k] = VectorFunctionLinearApproximation::Zero(s.f.size()+u.f.size(),
++                          dynamics_[k].dfdx.cols(), dynamics_[k].dfdu.cols());
++                if (s.f.size()) {
++                    rows[k].f.head(s.f.size()) = s.f;
++                    rows[k].dfdx.topRows(s.f.size()) = s.dfdx;
++                }
++                if (u.f.size()) {
++                    rows[k].f.tail(u.f.size()) = u.f;
++                    rows[k].dfdx.bottomRows(u.f.size()) = u.dfdx;
++                    rows[k].dfdu.bottomRows(u.f.size()) = u.dfdu;
++                }
++            }
++            hpipmInterface_.resize(extractSizesFromProblem(dynamics_, cost_, &rows));
++            status = hpipmInterface_.solve(delta_x0, dynamics_, cost_, &rows, deltaXSol, deltaUSol,
++                                           settings_.printSolverStatus, true);
++        } else if (hasStateInputConstraints && !settings_.projectStateInputEqualityConstraints) {
+             hpipmInterface_.resize(extractSizesFromProblem(dynamics_, cost_, &stateInputEqConstraints_));
+             status =
+                     hpipmInterface_.solve(delta_x0, dynamics_, cost_, &stateInputEqConstraints_, deltaXSol, deltaUSol,

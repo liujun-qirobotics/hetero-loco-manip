@@ -1,0 +1,6 @@
+# Central Go2 + Piper mount, frozen 74k policy and folded arm (calibrate run).
+height_m: 0.3191847
+pitch_rad: -0.1256086
+tau_height_s: 0.0803848
+tau_pitch_s: 0.4129400
+tau_roll_s: 0.2130110

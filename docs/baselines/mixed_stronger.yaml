@@ -1,0 +1,6 @@
+phase_one:
+  ros__parameters:
+    rho_persistence: 0.95
+    safe_arm_pose: [0.0, 0.70, -1.35, 0.0, 0.35, 0.0]
+    safe_arm_weights: [0.1, 0.1, 0.1, 0.1, 0.1, 0.1]
+    safe_input_weights: [0.0005, 0.002, 0.010, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001]
