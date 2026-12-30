@@ -1,0 +1,23 @@
+#pragma once
+#include "whole_body_dynamics.hpp"
+
+namespace whole_body {
+using Pose=paper_model::Pose;
+using Kin=paper_model::Kinematics;
+struct Solution {
+  Input u=Input::Zero();
+  double bound=0,defect=0;
+  bool warm=false;
+};
+
+// A single active mode and a single warm start. Mode changes invalidate the horizon.
+class Mpc {
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+ public:
+  Mpc(const Kin&,Parameters);
+  ~Mpc();
+  void reset();
+  Solution solve(Mode mode,const Physical& measured,const Memory& applied,const Pose& goal);
+};
+}

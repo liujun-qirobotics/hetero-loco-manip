@@ -1,6 +1,5 @@
 #include "../src/command_delta.hpp"
 #include "../src/paper_solver.hpp"
-#include "../src/residual_gp.hpp"
 #include <iostream>
 using namespace paper_model;
 
@@ -16,8 +15,7 @@ int main(int argc,char** argv) {
   x.tail<6>()<<0,.70,-1.35,0,.35,0;
   Response response{.32,0.,.08,.41,.21};
   const double w=.005;
-  auto c=std::make_shared<SolveContext>();
-  MixedCost base(kin,kin.evaluate(x),true,0.,c,SafetyCost{});
+  TrackingCost base(kin,kin.evaluate(x),true,0.);
   CommandDeltaCost cost(base,w);
   ocs2::TargetTrajectories targets;
   ocs2::PreComputation pre;
@@ -38,10 +36,10 @@ int main(int argc,char** argv) {
        ((a.dfdx-b.dfdx)/(2*h)-q.dfdxx*dz-q.dfdux.transpose()*du).norm()>1e-9 ||
        ((a.dfdu-b.dfdu)/(2*h)-q.dfdux*dz-q.dfduu*du).norm()>1e-9) return 3;
   }
-  PaperSolver solver(kin,response,kin.evaluate(x),true,0.,SafetyCost{},w);
-  auto result=solver.solve(0,x,nullptr,PredictionMode::Nominal,prev);
+  PaperSolver solver(kin,response,kin.evaluate(x),true,0.,w);
+  auto result=solver.solve(0,x,prev);
   if(result.command.head<3>().dot(prev)<=0 || result.max_shooting_defect>1e-5) return 4;
-  auto next=solver.solve(.02,x,nullptr,PredictionMode::Nominal,result.command.head<3>());
+  auto next=solver.solve(.02,x,result.command.head<3>());
   if(!next.shifted_warm_start || next.max_shooting_defect>1e-5) return 5;
   try { CommandDeltaCost invalid(base,-1); return 6; } catch(const std::invalid_argument&) {}
 }

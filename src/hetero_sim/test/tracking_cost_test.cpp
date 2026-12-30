@@ -9,12 +9,12 @@
 using namespace paper_model;
 
 // Independent shortest-arc quaternion residual, with the simulator's reference generator.
-Residual reference_error(const Pose& actual, const Pose& target, double weight) {
+Eigen::Matrix<double,6,1> reference_error(const Pose& actual, const Pose& target, double weight) {
   Eigen::Quaterniond q=Eigen::Quaterniond(actual.linear())*Eigen::Quaterniond(target.linear()).conjugate();
   if(q.w()<0) q.coeffs()*=-1;
   const double n=q.vec().norm();
   const double scale=n<1e-12 ? 2. : 2*std::atan2(n,q.w())/n;
-  Residual e;
+  Eigen::Matrix<double,6,1> e;
   e<<actual.translation()-target.translation(),std::sqrt(weight)*scale*q.vec();
   return e;
 }

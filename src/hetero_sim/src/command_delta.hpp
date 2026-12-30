@@ -1,13 +1,13 @@
 #pragma once
-#include "mixed_prediction.hpp"
+#include "tracking_cost.hpp"
 
 namespace paper_model {
 // Optional engineering extension. Augmented state = [previous base command, physical state].
 class CommandDeltaCost final : public ocs2::StateInputCost {
-  MixedCost stage;
+  TrackingCost stage;
   double weight;
  public:
-  CommandDeltaCost(const MixedCost& base,double w):stage(base),weight(w) {
+  CommandDeltaCost(const TrackingCost& base,double w):stage(base),weight(w) {
     if(!std::isfinite(w) || w<=0) throw std::invalid_argument("Invalid command delta weight");
   }
   CommandDeltaCost* clone() const override {return new CommandDeltaCost(*this);}

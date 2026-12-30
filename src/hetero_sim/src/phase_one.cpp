@@ -4,12 +4,9 @@
 #include "response_trial.hpp"
 #include "pick_task.hpp"
 #include "nominal_mpc.hpp"
-#include "residual_model.hpp"
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <thread>
 #include "go2_policy.hpp"
-#include "transition_recorder.hpp"
-#include "shadow_learner.hpp"
 #include <yaml-cpp/yaml.h>
 #include <Eigen/Dense>
 #include <rclcpp/rclcpp.hpp>
@@ -23,22 +20,7 @@
 #include <set>
 #include <numeric>
 
-using Vec = Eigen::Vector3d;
-constexpr std::array<const char*,4> legs{"FL","FR","RL","RR"};
-
-int lookup(mjModel* m, mjtObj type, const std::string& name) {
-  int i = mj_name2id(m,type,name.c_str());
-  if (i < 0) throw std::runtime_error("Missing model element " + name);
-  return i;
-}
-Joint joint(mjModel* m,const std::string& actuator) {
-  int a=lookup(m,mjOBJ_ACTUATOR,actuator), j=m->actuator_trnid[2*a];
-  return {a,m->jnt_qposadr[j],m->jnt_dofadr[j],j};
-}
-double ramp(double t) {
-  double s=std::clamp(t,0.,1.);
-  return s*s*(3-2*s);
-}
+#include "robot_control.hpp"
 
 int run(const std::string& root,const std::string& experiment,const std::string& path,
         const std::shared_ptr<rclcpp::Node>& node) {
@@ -52,13 +34,12 @@ int run(const std::string& root,const std::string& experiment,const std::string&
   const bool apply_disturbance=node->declare_parameter("apply_disturbance",true);
   const int force_axis=node->declare_parameter("force_axis",-1);
   if(force_axis < -1 || force_axis>2) throw std::invalid_argument("Invalid force axis");
-  const bool capture=node->declare_parameter("capture_diagnostics",false);
   const bool helix=(experiment=="helix" || disturbance);
   const int laps=experiment=="helix"?node->declare_parameter("helix_laps",3):3;
   if(laps!=3 && laps!=6) throw std::invalid_argument("Expected 3 or 6 helix laps");
   const int end_tick=500+2500*laps;
   const bool visual=node->declare_parameter("viewer",false);
-  const auto scene=node->declare_parameter<std::string>("scene",picking?"pick":((helix || visual)?"home":"flat"));
+  const auto scene=node->declare_parameter<std::string>("scene",picking?"pick":(visual && !helix?"home":"flat"));
   if(scene!="home" && scene!="flat" && scene!="pick") throw std::runtime_error("Unknown scene "+scene);
   const double pitch_cmd=node->declare_parameter("pitch_rad",0.16);
   const double goal_z=node->declare_parameter("goal_height_m",0.10);
@@ -123,7 +104,7 @@ int run(const std::string& root,const std::string& experiment,const std::string&
         node->declare_parameter("axis",0),node->declare_parameter("amplitude",.2),cycling);
     csv.precision(12);
   }
-  if(!measuring) csv<<"time,mode,vx_cmd,x,y,z,vx,pitch,pitch_ref,feet,slip_m,tcp_x,tcp_y,tcp_z,ref_x,ref_y,ref_z,error,arm_margin_rad,nonfoot_ground_contacts,shoulder_ref,shoulder,vy_cmd,wz_cmd,mpc_us,residual_model,residual_norm,innovation_norm,outlier_probability,correction_mps,experiment,mount_x_m,fx,fy,fz,pick_index,pick_phase,object_x,object_y,object_z,bilateral,roll,mpc_backend,horizon_bound_violation,horizon_defect,shifted_warm_start\n";
+  if(!measuring) csv<<"time,mode,vx_cmd,x,y,z,vx,pitch,pitch_ref,feet,slip_m,tcp_x,tcp_y,tcp_z,ref_x,ref_y,ref_z,error,arm_margin_rad,nonfoot_ground_contacts,shoulder_ref,shoulder,vy_cmd,wz_cmd,mpc_us,experiment,mount_x_m,fx,fy,fz,pick_index,pick_phase,object_x,object_y,object_z,bilateral,roll,mpc_backend,horizon_bound_violation,horizon_defect,shifted_warm_start\n";
   std::string mode="warmup";
   std::array<Vec,4> anchors;
   Vec origin=Vec::Zero(),tcp_start=Vec::Zero(),goal=Vec::Zero();
@@ -135,63 +116,17 @@ int run(const std::string& root,const std::string& experiment,const std::string&
   auto wall_start=std::chrono::steady_clock::now();
   std::vector<double> jac(3*m->nv);
   Eigen::Map<Eigen::Matrix<double,3,Eigen::Dynamic,Eigen::RowMajor>> J(jac.data(),3,m->nv);
-  const std::string method=node->declare_parameter<std::string>("residual_model","nominal");
-  const bool mixed=method=="mixed";
-  const bool learned=mixed || method=="learned";
-  paper_model::SafetyCost safety;
-  if(mixed) {
-    auto load_vector=[&](const char* key,auto& dst) {
-      const auto values=node->declare_parameter<std::vector<double>>(key,
-          std::vector<double>(dst.data(),dst.data()+dst.size()));
-      if(values.size()!=size_t(dst.size())) throw std::invalid_argument(key);
-      std::copy(values.begin(),values.end(),dst.data());
-    };
-    load_vector("safe_arm_pose",safety.pose);
-    load_vector("safe_arm_weights",safety.arm);
-    load_vector("safe_input_weights",safety.input);
-  }
-  ResidualModel learner(learned?"nominal":method);
-  ResidualModel::Features previous_features;
-  Vec previous_pos,previous_linear_command;
-  Mat previous_heading;
-  bool have_transition=false;
-  Vec correction=Vec::Zero();
-  const auto backend=node->declare_parameter<std::string>("mpc_backend","engineering");
+  const auto backend=node->declare_parameter<std::string>("mpc_backend",helix?"ocs2":"engineering");
   if(backend!="engineering" && backend!="ocs2") throw std::invalid_argument("Unknown MPC backend");
   const bool tune=node->declare_parameter("selection_path",false);
   if(tune && (backend!="ocs2" || experiment!="helix"))
     throw std::invalid_argument("Selection path requires OCS2 helix mode");
-  const double delta_weight=node->declare_parameter("base_delta_weight",0.);
+  const double delta_weight=node->declare_parameter("base_delta_weight",backend=="ocs2"?.01:0.);
   if(delta_weight!=0 && backend!="ocs2") throw std::invalid_argument("Command delta requires OCS2");
   const double orientation_weight=node->declare_parameter("orientation_weight",0.);
-  if(learned && backend!="ocs2") throw std::invalid_argument("learned requires OCS2");
-  if(backend=="ocs2" && (!helix || (!learned && method!="nominal")))
-    throw std::invalid_argument("OCS2 supports nominal, learned or mixed helix/disturbance");
-  const int multiplier=node->declare_parameter("shadow_noise_factor",0);
-  if(learned && !multiplier) throw std::invalid_argument("Set shadow_noise_factor and shadow_scales for learned MPC");
-  paper_model::LearningDiagnostics diagnostics;
-  double correction_speed=0;
-  std::unique_ptr<paper_model::ShadowLearner> shadow;
-  if(multiplier) {
-    if(backend!="ocs2") throw std::invalid_argument("Shadow learning requires OCS2");
-    shadow=std::make_unique<paper_model::ShadowLearner>(
-        node->declare_parameter<std::string>("shadow_scales",""),multiplier,
-        node->declare_parameter("rho_persistence",paper_model::default_rho_persistence),
-        node->declare_parameter("uncertainty_beta",1.0));
-  }
-  const bool record=node->declare_parameter("record_transitions",false) || cycling || bool(shadow);
-  if(record && !measuring && backend!="ocs2") throw std::invalid_argument("Recording requires OCS2 or response");
-  std::optional<paper_model::TransitionRecorder> recorder;
-  if(record && measuring) recorder.emplace(load_response());
+  if(backend=="ocs2" && !helix) throw std::invalid_argument("OCS2 requires helix or disturbance");
   std::unique_ptr<paper_model::PaperSolver> paper_solver;
   double bound_error=0,shooting_defect=0;
-  std::ofstream trace;
-  if(mixed) {
-    trace.open(path+".arm.csv");
-    if(!trace) throw std::runtime_error("Cannot open joint diagnostics");
-    trace.precision(15);
-    trace<<"time,joint,q,dq,previous_command,rho\n";
-  }
   bool shifted_warm_start=false;
   NominalMpc mpc;
   mpc.fixed_target=disturbance;
@@ -200,25 +135,6 @@ int run(const std::string& root,const std::string& experiment,const std::string&
   NominalMpc::State command=NominalMpc::State::Zero();
   double helix_start=0,yaw_start=0,solve_us=0;
   std::vector<std::vector<double>> circle_errors(laps-1);
-  std::ofstream forecasts,candidates;
-  if(node->declare_parameter("capture_candidates",false)) {
-    if(!capture || !mixed || disturbance) throw std::invalid_argument("Candidates require mixed helix diagnostics");
-    candidates.exceptions(std::ios::failbit|std::ios::badbit);
-    candidates.open(path+".candidates.csv");
-    candidates.precision(17);
-    candidates<<"issue_tick,end_tick";
-    for(int j=0;j<12;++j) candidates<<",x"<<j;
-    for(int j=0;j<9;++j) candidates<<",u"<<j;
-    candidates<<'\n';
-  }
-  if(capture && (!shadow || !helix)) throw std::invalid_argument("Diagnostics need a shadow learner");
-  if(capture && mixed && !disturbance) {
-    forecasts.exceptions(std::ios::failbit|std::ios::badbit);
-    forecasts.open(path+".forecast.csv");
-    forecasts.precision(17);
-    forecasts<<"issue_tick,end_tick,m0,m1,m2,m3,m4,m5,eta,rho\n";
-  }
-  try {
   for(int tick=0;d->time<(picking?85:(laps==6?37:22)) && rclcpp::ok();++tick) {
     // mj_step leaves Cartesian transforms at the previous dynamics evaluation.
     if(helix || picking || calibration || measuring) mj_forward(m,d);
@@ -268,10 +184,11 @@ int run(const std::string& root,const std::string& experiment,const std::string&
       for(int i=0;i<6;++i) mpc.posture[i]=d->qpos[arm[i].q];
       if(backend=="ocs2") {
         const auto response=load_response();
-        if(record) recorder.emplace(response);
         paper_model::Pose initial=paper_model::Pose::Identity();
         initial.translation()=tip; initial.linear()=Eigen::Map<Mat>(d->site_xmat+9*tcp);
-        paper_solver=std::make_unique<paper_model::PaperSolver>(paper_model::Kinematics(m),response,initial,disturbance,orientation_weight,safety,delta_weight,tune);
+        using Kin=paper_model::Kinematics;
+        auto fk=node->declare_parameter("pinocchio_fk",false)?Kin::Backend::Pinocchio:Kin::Backend::LegacyHelix;
+        paper_solver=std::make_unique<paper_model::PaperSolver>(Kin(m,fk),response,initial,disturbance,orientation_weight,delta_weight,tune);
       }
     }
     if(measuring && tick==500) mode="response";
@@ -281,47 +198,14 @@ int run(const std::string& root,const std::string& experiment,const std::string&
     double vx=0;
     if(mode=="helix") {
       if(tick%10==0) {
-        const auto control_start=std::chrono::steady_clock::now();
-        std::optional<paper_model::Observation> snapshot;
         paper_model::State state;
-        paper_model::FrozenRollout frozen;
         if(paper_solver) {
           state.head<6>()<<pos,yaw,pitch,std::atan2(rot(2,1),rot(2,2));
           for(int j=0;j<6;++j) state[6+j]=d->qpos[arm[j].q];
-          if(recorder && recorder->observe(tick,state) && shadow)
-            diagnostics=shadow->update(tick,recorder->last_input(),recorder->last_label());
-          snapshot=policy.preview(d,joints,rot);
-          if(shadow && snapshot) frozen=shadow->freeze(tick,t-helix_start,state,*snapshot);
         }
         auto begin=std::chrono::steady_clock::now();
         if(paper_solver) {
-          // The first policy call has no independent observation history.
-          if(learned && !frozen && tick!=500) throw std::runtime_error("Missing learned MPC snapshot");
-          const auto prediction=learned && frozen ? (mixed?paper_model::PredictionMode::Mixed:paper_model::PredictionMode::Learned)
-                                                  : paper_model::PredictionMode::Nominal;
-          if(mixed && frozen) for(int j=0;j<6;++j)
-            trace<<t<<','<<j+1<<','<<state[6+j]<<','<<d->qvel[arm[j].v]<<','<<command[j+3]<<','<<frozen->rho<<'\n';
-          paper_model::SolverResult solution;
-          try { solution=paper_solver->solve(t-helix_start,state,frozen,prediction,command.head<3>()); }
-          catch(const std::exception&) {
-            if(mixed && recorder) recorder->save(path+".partial.csv");
-            throw;
-          }
-          if(learned) correction_speed=solution.rollout.first_correction_mps*(mixed && frozen?1.-frozen->rho:1.);
-          if(frozen) shadow->record_rollout(tick,solution.rollout);
-          if(frozen && forecasts.is_open() && tick<end_tick) {
-            const auto& stats=solution.rollout;
-            for(int i=0;i<50;++i) {
-              if(candidates.is_open()) {
-                candidates<<tick<<','<<tick+10*(i+1);
-                for(double value:stats.candidates.col(i)) candidates<<','<<value;
-                candidates<<'\n';
-              }
-              forecasts<<tick<<','<<tick+10*(i+1);
-              for(int j=0;j<6;++j) forecasts<<','<<stats.means(j,i);
-              forecasts<<','<<stats.gates[i].eta<<','<<stats.probabilities[i]<<'\n';
-            }
-          }
+          const auto solution=paper_solver->solve(t-helix_start,state,command.head<3>());
           command=solution.command;
           bound_error=solution.max_bound_violation;
           shooting_defect=solution.max_shooting_defect;
@@ -338,16 +222,7 @@ int run(const std::string& root,const std::string& experiment,const std::string&
             angles[i]=d->qpos[arm[i].q];
           }
           Vec drift_velocity=J*Eigen::Map<Eigen::VectorXd>(d->qvel,m->nv)-H*command;
-          const Mat heading=Eigen::AngleAxisd(yaw,Vec::UnitZ()).toRotationMatrix();
-          if(have_transition) {
-            Vec velocity=previous_heading.transpose()*(pos-previous_pos)/NominalMpc::dt;
-            learner.update(previous_features,velocity-previous_linear_command);
-          }
-          // Hold the previous command as the initial guess for the local rollout.
-          ResidualModel::Input input;
-          input<< rot.row(2).transpose(), command.head<3>(), angles;
-          correction=heading*learner.correction(learner.features(input));
-          command=mpc.solve(t-helix_start,tip,H,drift_velocity,angles,yaw,yaw_start,correction);
+          command=mpc.solve(t-helix_start,tip,H,drift_velocity,angles,yaw,yaw_start);
           command.head<3>()=command.head<3>().cwiseMax(Vec(-.6,-.4,-.6)).cwiseMin(Vec(.6,.4,.6));
           for(int i=0;i<6;++i) {
             auto j=arm[i];
@@ -355,43 +230,15 @@ int run(const std::string& root,const std::string& experiment,const std::string&
             command[i+3]=std::clamp(command[i+3],std::clamp((lo-angles[i])/.02,-1.5,1.5),
                                     std::clamp((hi-angles[i])/.02,-1.5,1.5));
           }
-          input.segment<3>(3)=command.head<3>();
-          previous_features=learner.features(input);
-          previous_pos=pos;
-          previous_heading=heading;
-          previous_linear_command=Vec(command[0],command[1],0);
-          have_transition=true;
         }
         solve_us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
         if(!command.allFinite()) throw std::runtime_error("Nonfinite MPC command");
-        const auto policy_start=std::chrono::steady_clock::now();
         target=policy.step(d,joints,rot,command[0],command[1],command[2]);
-        const auto policy_end=std::chrono::steady_clock::now();
-        if(snapshot && *snapshot!=paper_model::frozen_observation(policy.last_input(),true))
-          throw std::runtime_error("Preview differs from dispatched policy observation");
-        if(recorder) {
-          if(tick<end_tick && snapshot) recorder->dispatch(tick,state,*snapshot,command);
-          if(shadow) {
-            using Microseconds=std::chrono::duration<double,std::micro>;
-            shadow->timing(tick,solve_us,Microseconds(policy_end-policy_start).count(),
-                Microseconds(std::chrono::steady_clock::now()-control_start).count());
-            if(tick==end_tick) shadow->save(path);
-          }
-          if(tick==end_tick) recorder->save(path+".transitions.csv");
-        }
       }
       vx=command[0];
     }
     if(mode=="response" && tick%10==0) {
       command=trial->command(tick);
-      if(recorder) {
-        paper_model::State state;
-        state.head<6>()<<pos,yaw,pitch,std::atan2(rot(2,1),rot(2,2));
-        for(int j=0;j<6;++j) state[6+j]=d->qpos[arm[j].q];
-        recorder->observe(tick,state);
-        if(tick==trial->end_tick()) recorder->save(path+".transitions.csv");
-        else if(auto o=policy.preview(d,joints,rot)) recorder->dispatch(tick,state,*o,command);
-      }
       target=policy.step(d,joints,rot,command[0],command[1],command[2]);
     }
     if(mode=="walk") {
@@ -445,7 +292,7 @@ int run(const std::string& root,const std::string& experiment,const std::string&
         auto j=arm[i];
         arm_torque[i]=d->qfrc_bias[j.v]+8*(command[i+3]-d->qvel[j.v]);
       }
-      // Keep the first revolution as adaptation and report the remaining laps.
+      // Keep the first revolution as warm-up and report the remaining laps.
       const int elapsed=tick-500;
       if(disturbance) {
         for(int axis=0;axis<3;++axis) {
@@ -484,22 +331,7 @@ int run(const std::string& root,const std::string& experiment,const std::string&
       pitch_ref=initial_pitch+(pitch_cmd-initial_pitch)*blend;
       pitch_integral=std::clamp(pitch_integral+(pitch_ref-pitch)*m->opt.timestep,-.12,.12);
       Mat desired=initial_rot*Eigen::AngleAxisd(pitch_ref-initial_pitch+pitch_integral,Vec::UnitY()).toRotationMatrix();
-      for(int k=0;k<4;++k) {
-        Vec foot=Eigen::Map<Vec>(d->geom_xpos+3*feet[k]);
-        Vec foot_goal=pos+rot*desired.transpose()*(anchors[k]-origin);
-        mj_jacGeom(m,d,jac.data(),nullptr,feet[k]);
-        auto leg_jac=J.middleCols<3>(joints[k*3].v);
-        Vec vel=leg_jac*Eigen::Map<Vec>(d->qvel+joints[k*3].v);
-        Vec force=2800*(foot_goal-foot)-32*vel;
-        force.z()-=m->body_subtreemass[base]*9.81/4;
-        Vec tau=leg_jac.transpose()*force;
-        for(int l=0;l<3;++l) {
-          auto j=joints[3*k+l];
-          double weight=ramp(age/.20);
-          d->ctrl[j.actuator]=(1-weight)*d->ctrl[j.actuator]+weight*(tau[l]+d->qfrc_bias[j.v]);
-        }
-        slip=std::max(slip,(foot-anchors[k]).head<2>().norm());
-      }
+      slip=support(m,d,base,feet,joints,anchors,origin,pos,rot,desired,ramp(age/.20));
       max_slip=std::max(max_slip,slip);
       ref=tcp_start+(goal-tcp_start)*blend;
       mj_jacSite(m,d,jac.data(),nullptr,tcp);
@@ -557,7 +389,7 @@ int run(const std::string& root,const std::string& experiment,const std::string&
       } else {
         double margin=10;
         for(auto j:arm) margin=std::min({margin,d->qpos[j.q]-m->jnt_range[2*j.id],m->jnt_range[2*j.id+1]-d->qpos[j.q]});
-        csv<<t<<','<<mode<<','<<vx<<','<<pos.x()<<','<<pos.y()<<','<<pos.z()<<','<<d->qvel[0]<<','<<pitch<<','<<pitch_ref<<','<<contact.size()<<','<<slip<<','<<tip.x()<<','<<tip.y()<<','<<tip.z()<<','<<ref.x()<<','<<ref.y()<<','<<ref.z()<<','<<(tip-ref).norm()<<','<<margin<<','<<other_ground<<','<<folded[1]<<','<<d->qpos[arm[1].q]<<','<<command[1]<<','<<command[2]<<','<<solve_us<<','<<method<<','<<(learned?diagnostics.residual:learner.observed)<<','<<(learned?diagnostics.innovation:learner.error)<<','<<(learned?diagnostics.rho:learner.rho)<<','<<(learned?correction_speed:correction.norm())<<','<<experiment<<','<<mount<<','<<force.x()<<','<<force.y()<<','<<force.z();
+        csv<<t<<','<<mode<<','<<vx<<','<<pos.x()<<','<<pos.y()<<','<<pos.z()<<','<<d->qvel[0]<<','<<pitch<<','<<pitch_ref<<','<<contact.size()<<','<<slip<<','<<tip.x()<<','<<tip.y()<<','<<tip.z()<<','<<ref.x()<<','<<ref.y()<<','<<ref.z()<<','<<(tip-ref).norm()<<','<<margin<<','<<other_ground<<','<<folded[1]<<','<<d->qpos[arm[1].q]<<','<<command[1]<<','<<command[2]<<','<<solve_us<<','<<experiment<<','<<mount<<','<<force.x()<<','<<force.y()<<','<<force.z();
         if(pick_task) csv<<','<<pick_task->target_index()<<','<<pick_task->phase()<<','<<pick_task->measured.x()<<','<<pick_task->measured.y()<<','<<pick_task->measured.z()<<','<<pick_task->bilateral;
         else csv<<",-1,0,0,0,0,0";
         csv<<','<<std::atan2(rot(2,1),rot(2,2))<<','<<backend<<','<<bound_error<<','<<shooting_defect<<','<<shifted_warm_start<<'\n';
@@ -576,13 +408,6 @@ int run(const std::string& root,const std::string& experiment,const std::string&
     mj_step(m,d);
   }
   throw std::runtime_error("Experiment timed out in "+mode);
-  } catch(...) {
-    if(capture && recorder && shadow) {
-      recorder->save(path+".partial.csv");
-      shadow->save(path);
-    }
-    throw;
-  }
 }
 
 int main(int argc,char** argv) {

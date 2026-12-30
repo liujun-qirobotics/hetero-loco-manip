@@ -4,3 +4,5 @@ pitch_rad: -0.1256086
 tau_height_s: 0.0803848
 tau_pitch_s: 0.4129400
 tau_roll_s: 0.2130110
+# Initial engineering value after pitch reference rate limiting (STANCE only).
+stance_pitch_tau_s: 0.06

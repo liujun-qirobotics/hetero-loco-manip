@@ -14,8 +14,8 @@ parser.add_argument("csv", type=Path)
 args = parser.parse_args()
 with args.csv.open() as stream:
     rows = [row for row in csv.DictReader(stream) if row["mode"] == "helix"]
-if len(rows) != 750:
-    parser.error("Expected three complete revolutions sampled at 50 Hz")
+if len(rows) not in (750, 1500):
+    parser.error("Expected three or six complete revolutions sampled at 50 Hz")
 
 def column(key):
     return np.array([float(row[key]) for row in rows])

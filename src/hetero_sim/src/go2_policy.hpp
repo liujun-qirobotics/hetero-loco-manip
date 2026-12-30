@@ -1,11 +1,11 @@
 #pragma once
-#include "learning_contract.hpp"
+#include <Eigen/Dense>
+#include <vector>
 #include <mujoco/mujoco.h>
 #include <onnxruntime_cxx_api.h>
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <array>
-#include <optional>
 #include <string>
 
 using Mat = Eigen::Matrix<double,3,3,Eigen::RowMajor>;
@@ -70,14 +70,7 @@ class Policy {
   }
 
  public:
-  std::optional<paper_model::Observation> preview(const mjData* d,
-      const std::vector<Joint>& joints,const Mat& rot) const {
-    if(history.empty()) return std::nullopt;
-    return paper_model::frozen_observation(tensor(d,joints,rot,0,0,0),true);
-  }
-
-  const Frame& last_input() const { return history; }
-
+  void reset() { history.clear(); std::fill(action.begin(),action.end(),0.f); }
   Frame step(const mjData* d,const std::vector<Joint>& joints,const Mat& rot,
              double vx,double vy=0,double wz=0) {
     auto obs=tensor(d,joints,rot,vx,vy,wz);

@@ -25,7 +25,7 @@ class NominalMpc {
   }
 
   State solve(double t,const Eigen::Vector3d& tip,const Jacobian& jac,
-              const Eigen::Vector3d& drift_velocity,const Arm& angles,double yaw,double yaw_start,const Eigen::Vector3d& velocity_bias) const {
+              const Eigen::Vector3d& drift_velocity,const Arm& angles,double yaw,double yaw_start) const {
     // Penalize TCP error, arm drift and yaw. A Cartesian cost alone leaves
     // infinitely many equivalent distributions of base and arm motion.
     Matrix Q=jac.transpose()*jac;
@@ -45,7 +45,7 @@ class NominalMpc {
       // the beginning of the rollout. No online parameter fitting.
       constexpr double decay_time=.035;
       const double drift_time=decay_time*(1-std::exp(-k*dt/decay_time));
-      p+=jac.transpose()*(tip+drift_time*drift_velocity+.08*(1-std::exp(-(k*dt-drift_time)/.08))*velocity_bias-reference(t+k*dt))+posture_weights.cwiseProduct(drift);
+      p+=jac.transpose()*(tip+drift_time*drift_velocity-reference(t+k*dt))+posture_weights.cwiseProduct(drift);
       Eigen::LDLT<Matrix> factor(R+dt*dt*P);
       command=-factor.solve(dt*p);
       p+=dt*P*command;
