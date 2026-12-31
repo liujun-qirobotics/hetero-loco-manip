@@ -5,7 +5,7 @@
 四个 Bash 终端均先执行以下命令。选择一个没有其他机器人使用的 ROS 域。
 
 ```bash
-cd /home/ub/wbc/hetero-loco-manip
+cd /home/ub/wbc/quadarm-wbc
 export ROS_DOMAIN_ID=120
 source scripts/setup_sim_env.sh
 ```

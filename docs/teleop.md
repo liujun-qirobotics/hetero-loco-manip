@@ -4,7 +4,7 @@
 仅用于 MuJoCo 仿真。使用 Linux Xbox 手柄接口，输入读取和按键映射复制自 Deploy 的 legged_teleop，参数见 [teleop.yaml](../src/hetero_sim/config/teleop.yaml)。首次构建使用 ./scripts/build.sh。
 
 ```bash
-cd /home/ub/wbc/hetero-loco-manip
+cd /home/ub/wbc/quadarm-wbc
 export ROS_DOMAIN_ID=120
 source scripts/setup_sim_env.sh
 ./scripts/run_mujoco.sh --teleop-only --controller rl

@@ -1,4 +1,26 @@
-# Go2 + Piper 分层控制仿真
+# QuadArm-WBC
+
+**Go2 + Piper 四足机械臂分层全身协同控制系统**
+
+本项目在 MuJoCo 中使用 ROS 2 Humble 和 C++17 实现四足移动操作。Guide 负责步态、机身姿态和足端支撑力分配，名义 MPC 通过 Pinocchio 与 OCS2 SQP 协调底盘和机械臂。导航可直接发速度指令，抓取时先停车站稳，再调整机身俯仰与末端位姿。
+
+## 快速开始
+
+仓库地址为 [liujun-qirobotics/quadarm-wbc](https://github.com/liujun-qirobotics/quadarm-wbc)。已有本地副本时，在新终端执行以下命令。首次构建的依赖见下文。
+
+```bash
+cd /home/ub/wbc/quadarm-wbc
+./scripts/build.sh
+export ROS_DOMAIN_ID=120
+source scripts/setup_sim_env.sh
+./scripts/run_mujoco.sh --teleop-only --controller guide
+```
+
+手柄回中后按 LB + Y，等待 WBC ready。退出手柄仿真后，可单独运行 `./scripts/check_d4.sh --laps 1` 检查螺旋跟踪。住宅仿真与独立测试分别启动。
+
+目录改名不影响 ROS 2 包名，仿真包仍为 `hetero_sim`。若移动其他已有工作副本，请在新终端将旧的 `build/`、`install/`、`.deps/build/` 和 `.deps/install/` 移出工作区再重建。保留 `.deps/ocs2_ros2/` 和 `results/`。
+
+## 功能与测试
 
 [D4 名义 MPC 联调与螺旋测试](docs/d4.md) 使用 `./scripts/check_d4.sh`，平地仿真与指令由脚本启动。
 

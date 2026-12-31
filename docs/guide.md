@@ -3,7 +3,7 @@
 实时入口在启动时读取只读参数 controller。住宅入口 run_mujoco.sh 默认 guide，底层 run_control.sh 和历史回归脚本保留 rl 默认值。切换时请先退出上一轮。两个后端共用机器人模型、手柄、Piper、夹爪、控制仲裁和最后的电机力矩限幅。
 
 ```bash
-cd /home/ub/wbc/hetero-loco-manip
+cd /home/ub/wbc/quadarm-wbc
 export ROS_DOMAIN_ID=120
 source scripts/setup_sim_env.sh
 ./scripts/run_mujoco.sh --teleop-only --controller guide
