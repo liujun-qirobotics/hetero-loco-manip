@@ -41,6 +41,11 @@ int main() {
   u.mode=Motion::STANCE;
   u.pitch_target=1.;
   CHECK(c.input("skill",u,.59) && c.command().pitch_target==.16);
+  Coordinator guide(true);
+  CHECK(guide.start(0));
+  u.session_id=guide.session;
+  CHECK(guide.input("skill",u,.1) && guide.command().pitch_target==.22);
+  u.session_id=c.session;
   c.expire(.9);
   CHECK(!c.input("skill",u,.91) && c.reason=="timeout");
 

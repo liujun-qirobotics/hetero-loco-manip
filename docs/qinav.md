@@ -13,7 +13,7 @@ source scripts/setup_sim_env.sh
 ## 1　仿真和技能
 
 ```bash
-./scripts/run_mujoco.sh --no-gamepad
+./scripts/run_mujoco.sh --controller guide --no-gamepad
 ```
 
 自动启动仿真、停车规划、技能和腕部视觉，日志位于终端打印的 log/home-*/。等窗口出现，机器人站稳后再启动导航。第一条运动命令会激活控制，无需手柄切换。可用 --headless 关闭主窗口，腕部相机仍需 OpenGL。

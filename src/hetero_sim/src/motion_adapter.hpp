@@ -24,7 +24,7 @@ inline Command motionCommand(const Dynamics& model,const State& z,const Input& r
   msg.session_id=session;
   msg.mode=model.mode()==Mode::Walk?Command::WALK:Command::STANCE;
   for(int i=0;i<3;++i) msg.base_velocity[i]=std::clamp(applied[i],-magnitude[i],magnitude[i]);
-  msg.pitch_target=std::clamp(applied[3],-magnitude[3],magnitude[3]);
+  msg.pitch_target=applied[3];  // Dynamics::project uses the backend-specific pitch bound.
   std::copy_n(applied.data()+4,6,msg.arm_velocity.begin());
   return msg;
 }

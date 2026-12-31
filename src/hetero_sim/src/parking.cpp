@@ -15,9 +15,9 @@ Arm error(const Pose& desired,const Pose& actual) {
   return e;
 }
 }
-Planner::Planner(const mjModel* scene):
+Planner::Planner(const mjModel* scene,bool guide):
   model(mj_copyModel(nullptr,scene),mj_deleteModel),
-  data(mj_makeData(model.get()),mj_deleteData),kin(scene) {
+  data(mj_makeData(model.get()),mj_deleteData),kin(scene),guide_(guide) {
   auto m=model.get();
   base=lookup(m,mjOBJ_BODY,"base_link");
   mount=lookup(m,mjOBJ_BODY,"Piper");
@@ -126,12 +126,17 @@ Result Planner::search(const State& start,const Task& task,bool verify) {
     throw std::invalid_argument("Invalid parking request");
   Result result;
   const auto target=task.grasp.translation();
+  std::vector<double> pitches{0.,.065,whole_body::planned_pitch_limit,-.065,-whole_body::planned_pitch_limit};
+  if(guide_) {
+    pitches.push_back(whole_body::guide_planned_pitch);
+    pitches.push_back(-whole_body::guide_planned_pitch);
+  }
   auto evaluate=[&](const Vec3& b) {
     if((b.head<2>()-start.head<2>()).norm()>.85 || std::abs(wrap(b.z()-start[3]))>1.3) return;
     ++result.evaluated;
     Candidate best;
     bool blocked=false;
-    for(double pitch:{0.,.065,whole_body::planned_pitch_limit,-.065,-whole_body::planned_pitch_limit}) {
+    for(double pitch:pitches) {
       Candidate c;
       c.parking=b; c.pitch=pitch;
       if(validate(start,task,c,blocked) && (best.path.empty() || c.score<best.score)) best=std::move(c);

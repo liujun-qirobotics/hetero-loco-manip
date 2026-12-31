@@ -25,13 +25,14 @@ class Planner {
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model;
   std::unique_ptr<mjData,decltype(&mj_deleteData)> data;
   paper_model::Kinematics kin;
+  bool guide_;
   int base,mount;
   std::array<int,6> arm{};
   bool collision(const State& x,double& clearance);
   bool solvePose(State& x,const Pose& goal) const;
   bool validate(const State& start,const Task& task,Candidate& c,bool& blocked);
  public:
-  explicit Planner(const mjModel* scene);
+  explicit Planner(const mjModel* scene,bool guide=false);
   Result search(const State& start,const Task& task,bool verify_only=false);
 };
 }

@@ -11,6 +11,12 @@ using Vec=paper_model::Vec3;
 // Solver clones share a reference updated only between synchronous solves.
 struct Reference {
   Pose goal=Pose::Identity();
+  Preview future;
+  Eigen::Vector3d position(double time) const {
+    const long index=std::lround(time/dt);
+    if(index<=0 || future.empty()) return goal.translation();
+    return future[std::min<size_t>(index,future.size())-1];
+  }
   bool park=false;
   bool guided=false;
   double pitch=0;
@@ -22,14 +28,14 @@ struct PoseCost {
   Kin kin;
   std::shared_ptr<const Reference> ref;
   double scale=.13;  // equivalent TCP lever arm, m/rad
-  ScalarFunctionQuadraticApproximation evaluate(const vector_t& z,bool derivatives) const {
+  ScalarFunctionQuadraticApproximation evaluate(const vector_t& z,bool derivatives,double time=0) const {
     auto a=ScalarFunctionQuadraticApproximation::Zero(16,0);
     paper_model::PoseJac J;
     Pose p=kin.evaluate(z.tail<12>(),derivatives?&J:nullptr);
     const Eigen::AngleAxisd angle(p.linear()*ref->goal.linear().transpose());
     Vec phi=angle.axis()*angle.angle();
     Arm e;
-    e<<p.translation()-ref->goal.translation(),scale*phi;
+    e<<p.translation()-ref->position(time),scale*phi;
     a.f=.5*e.squaredNorm();
     if(derivatives) {
       Eigen::Matrix3d skew;
@@ -68,12 +74,12 @@ class Terminal final : public StateCost {
  public:
   explicit Terminal(PoseCost c):tcp(std::move(c)) {}
   Terminal* clone() const override {return new Terminal(*this);}
-  double getValue(double,const vector_t& z,const TargetTrajectories&,const PreComputation&) const override {
-    return .15*tcp.evaluate(z,false).f;
+  double getValue(double time,const vector_t& z,const TargetTrajectories&,const PreComputation&) const override {
+    return .15*tcp.evaluate(z,false,time).f;
   }
   ScalarFunctionQuadraticApproximation getQuadraticApproximation(
-      double,const vector_t& z,const TargetTrajectories&,const PreComputation&) const override {
-    auto a=tcp.evaluate(z,true);
+      double time,const vector_t& z,const TargetTrajectories&,const PreComputation&) const override {
+    auto a=tcp.evaluate(z,true,time);
     a.f*=.15; a.dfdx*=.15; a.dfdxx*=.15;
     return a;
   }
@@ -98,8 +104,8 @@ class Stage final : public StateInputCost {
     }
   }
   Stage* clone() const override {return new Stage(*this);}
-  ScalarFunctionQuadraticApproximation evaluate(const vector_t& z,const vector_t& u,bool derivatives) const {
-    auto p=tcp.evaluate(z,derivatives);
+  ScalarFunctionQuadraticApproximation evaluate(const vector_t& z,const vector_t& u,bool derivatives,double time=0) const {
+    auto p=tcp.evaluate(z,derivatives,time);
     const double posture_weight=tcp.ref->guided?.005:.00015;
     const Arm q=z.tail<6>()-tcp.ref->posture;
     const Memory diff=u.head<4>()-z.head<4>();
@@ -121,12 +127,12 @@ class Stage final : public StateInputCost {
     }
     return a;
   }
-  double getValue(double,const vector_t& z,const vector_t& u,const TargetTrajectories&,const PreComputation&) const override {
-    return evaluate(z,u,false).f;
+  double getValue(double time,const vector_t& z,const vector_t& u,const TargetTrajectories&,const PreComputation&) const override {
+    return evaluate(z,u,false,time).f;
   }
   ScalarFunctionQuadraticApproximation getQuadraticApproximation(
-      double,const vector_t& z,const vector_t& u,const TargetTrajectories&,const PreComputation&) const override {
-    return evaluate(z,u,true);
+      double time,const vector_t& z,const vector_t& u,const TargetTrajectories&,const PreComputation&) const override {
+    return evaluate(z,u,true,time);
   }
 };
 }

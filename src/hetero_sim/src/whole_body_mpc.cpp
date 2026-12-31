@@ -9,15 +9,15 @@ constexpr int steps=30;
 constexpr double brake=.20;
 constexpr double tolerance=1.e-5;
 
-void constraints(OptimalControlProblem& p,const Kin& k,Mode mode,bool parking) {
+void constraints(OptimalControlProblem& p,const Kin& k,Mode mode,bool parking,const Parameters& params) {
   // One-sided HPIPM rows b + C z + D u >= 0.
   auto add=[&](const char* name,vector_t b,matrix_t C,matrix_t D) {
     p.inequalityConstraintPtr->add(name,std::make_unique<LinearStateInputConstraint>(b,C,D));
   };
   Input limit=Input::Constant(arm_speed);
-  for(int i=0;i<4;++i) limit[i]=magnitude[i];
+  for(int i=0;i<4;++i) limit[i]=params.limits[i];
   if(parking) limit.head<3>()<<.27,.15,.50;
-  limit[3]=planned_pitch_limit;
+  limit[3]=params.plannedPitch;
   matrix_t U(20,10);
   U<<matrix_t::Identity(10,10),-matrix_t::Identity(10,10);
   vector_t bounds(20);
@@ -63,7 +63,7 @@ struct Mpc::Impl {
     const PoseCost tcp{kin,ref,mode==Mode::Stance?.23:.13};
     p.costPtr->add("tracking",std::make_unique<Stage>(tcp,mode));
     p.finalCostPtr->add("goal",std::make_unique<Terminal>(tcp));
-    constraints(p,kin,mode,parking);
+    constraints(p,kin,mode,parking,params);
     sqp::Settings settings;
     settings.dt=dt;
     settings.integratorType=SensitivityIntegratorType::EULER;
@@ -84,8 +84,9 @@ Mpc::Mpc(const Kin& k,Parameters p):impl(std::make_unique<Impl>(k,p)) {}
 Mpc::~Mpc()=default;
 void Mpc::reset() {impl->valid=false;}
 
-Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,const Pose& goal,const Eigen::Vector3d* parking,const Guidance* guidance) {
+Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,const Pose& goal,const Eigen::Vector3d* parking,const Guidance* guidance,const Preview& future) {
   auto& m=*impl;
+  const double pitchLimit=m.params.plannedPitch;
   Solution out;
   const bool change=m.ref->park!=(parking!=nullptr);
   out.warm=m.valid && !change && m.model->mode()==mode;
@@ -103,10 +104,14 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
   // Soft contacts at a joint stop can place the measured angle just outside the model.
   x.tail<6>()=x.tail<6>().cwiseMax(m.kin.lower).cwiseMin(m.kin.upper);
   const State initial=m.model->initialize(x,applied);
-  for(int i=0;i<4;++i) if(std::abs(initial[i])>(i==3?planned_pitch_limit:magnitude[i])+1e-8)
+  for(int i=0;i<4;++i) if(std::abs(initial[i])>(i==3?pitchLimit:m.params.limits[i])+1e-8)
     throw std::invalid_argument("Waiting for reference to enter the admissible box");
+  if(future.size()>steps) throw std::invalid_argument("Preview exceeds horizon");
+  for(const auto& xyz:future) if(!xyz.allFinite() || xyz.z()<.02)
+    throw std::invalid_argument("Invalid preview point");
+  m.ref->future=future;
   m.ref->goal=goal;
-  if(guidance && (mode!=Mode::Stance || !(std::abs(guidance->pitch)<=planned_pitch_limit) ||
+  if(guidance && (mode!=Mode::Stance || !(std::abs(guidance->pitch)<=pitchLimit) ||
       !guidance->arm.allFinite() || paper_model::arm_violation(m.kin,guidance->arm)>0))
     throw std::invalid_argument("Invalid stance posture");
   if(guidance) {m.ref->pitch=guidance->pitch;m.ref->posture=guidance->arm;}
@@ -121,7 +126,7 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
     w.timeTrajectory_[i]=dt*i;
     w.stateTrajectory_[i]=z;
     if(i==steps) break;
-    w.inputTrajectory_[i+1][3]=std::clamp(w.inputTrajectory_[i+1][3],-planned_pitch_limit,planned_pitch_limit);
+    w.inputTrajectory_[i+1][3]=std::clamp(w.inputTrajectory_[i+1][3],-pitchLimit,pitchLimit);
     Input u=m.model->project(z,w.inputTrajectory_[i+1]);
     if(parking) {
       const Vec cap(.27,.15,.50);
@@ -148,7 +153,7 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
     if(p.inputTrajectory_[i].size()!=10 || !p.inputTrajectory_[i].allFinite())
       throw std::runtime_error("Invalid shooting input");
     Input u=p.inputTrajectory_[i];
-    out.bound=std::max({out.bound,(m.model->project(z,u)-u).lpNorm<Eigen::Infinity>(),std::abs(u[3])-planned_pitch_limit,
+    out.bound=std::max({out.bound,(m.model->project(z,u)-u).lpNorm<Eigen::Infinity>(),std::abs(u[3])-pitchLimit,
                         paper_model::arm_violation(m.kin,z.tail<6>()+brake*u.tail<6>())});
     if(parking) out.bound=std::max(out.bound,(u.head<3>().cwiseAbs()-Vec(.27,.15,.50)).maxCoeff());
     expected=m.model->step(z,u);

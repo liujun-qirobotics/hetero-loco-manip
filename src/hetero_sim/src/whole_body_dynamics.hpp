@@ -16,6 +16,14 @@ constexpr double planned_pitch_limit=.13;
 struct Parameters {
   paper_model::Response walk;
   double stance_pitch_tau;
+  std::array<double,4> limits=magnitude;
+  double plannedPitch=planned_pitch_limit;
+  void useGuide() {
+    plannedPitch=guide_planned_pitch;
+    walk.height=.33;
+    walk.pitch=0;
+    limits=guide_magnitude;
+  }
   static Parameters load(const std::string& path);
 };
 

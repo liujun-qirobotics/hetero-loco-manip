@@ -15,6 +15,11 @@ int main(int argc,char** argv) {
   Physical x;
   x<<.1,-.2,.32,.21,.08,.01,.12,1.2,-.6,.13,.26,-.16;
   auto ref=std::make_shared<Reference>();
+  ref->future={Vec(.2,.1,.3),Vec(.3,.1,.3)};
+  CHECK(ref->position(0).isZero());
+  CHECK(ref->position(dt).isApprox(ref->future.front()));
+  CHECK(ref->position(30*dt).isApprox(ref->future.back()));
+  ref->future.clear();
   ref->goal=kin.evaluate(x);
   ref->goal.translation()+=Vec(.15,.02,-.08);
   ref->goal.rotate(Eigen::AngleAxisd(.6,Vec::UnitY()));
@@ -84,6 +89,11 @@ int main(int argc,char** argv) {
   CHECK(!feedback.mpc_active && cmd.mode==0);
   CHECK(gate.start(.34));
   g.session_id=gate.session;
+  g.future_xyz={.5,.1};
+  CHECK(!ctrl.accept(g,gate,.35) && gate.session.empty());
+  CHECK(gate.start(.36));
+  g.session_id=gate.session;
+  g.future_xyz.clear();
   g.orientation_wxyz.fill(0);
   CHECK(!ctrl.accept(g,gate,.35) && gate.session.empty());
   std::cout<<"Cost gradients, tracking, session expiry and mode reset passed\n";

@@ -7,6 +7,7 @@ float64[9] inertia_row_major
 float64[3] base_xyz
 float64[3] base_rpy
 float64 blend
+float64 pitch_target
 bool solved
 # Order FL FR RL RR
 float64[4] target_fz

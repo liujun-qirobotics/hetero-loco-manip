@@ -1,6 +1,6 @@
-# D3-3 四足站立平衡与动态行走
+# D3-5 Guide 与上层控制接口
 
-实时入口在启动时读取只读参数 controller。省略参数默认 rl，切换时请先退出上一轮。两个后端共用机器人模型、手柄、Piper、夹爪、控制仲裁和最后的电机力矩限幅。
+实时入口在启动时读取只读参数 controller。住宅入口 run_mujoco.sh 默认 guide，底层 run_control.sh 和历史回归脚本保留 rl 默认值。切换时请先退出上一轮。两个后端共用机器人模型、手柄、Piper、夹爪、控制仲裁和最后的电机力矩限幅。
 
 ```bash
 cd /home/ub/wbc/hetero-loco-manip
@@ -9,7 +9,37 @@ source scripts/setup_sim_env.sh
 ./scripts/run_mujoco.sh --teleop-only --controller guide
 ```
 
-启动后为 fixed_stand。先回中摇杆，再按 LB + Y。四足接触后经过 0.45 s 平滑切换到 balance_stand，再展开机械臂。等待约 4 秒后用 LT + 右摇杆前后、左右伸臂，用 LT + 十字键上下调高度。LB + A 回到固定关节保持，LB + Y 可再次进入平衡。用 F1 观察机身。Guide 仅开放手柄测试，未接入导航或自动抓放。
+启动后为 fixed_stand。先回中摇杆，再按 LB + Y。四足接触后经过 0.45 s 平滑切换到 balance_stand，再展开机械臂。等待约 4 秒后用 LT + 右摇杆前后、左右伸臂，用 LT + 十字键上下调高度。LB + A 回到固定关节保持，LB + Y 可再次进入平衡。用 F1 观察机身。--teleop-only 隔离导航和技能会话。
+
+## 完整模式
+
+按[住宅四终端说明](qinav.md)启动。第一条有效运动指令会自动激活 Guide，无需按 LB + Y。需要手柄接管时去掉 --no-gamepad。完整模式下，手柄主动调姿会接管并中断技能，左右键回正可退出姿态保持。--teleop-only 保持原有独立测试方式。
+
+| 接口 | 处理方式 |
+|---|---|
+| /cmd_vel | 机身坐标系 x、y 速度与偏航角速度，直接进入行走控制 |
+| /wbc/skill_session | 技能申请和释放控制权，会话期间屏蔽导航 |
+| /wbc/input/motion | WALK 发送三维速度，STANCE 发送俯仰角，两种模式均接受臂关节速度 |
+| /wbc/input/mpc_goal | 持有会话时发送末端目标，等待对应模式就绪后由名义 MPC 求解 |
+| /wbc/control_state | 上层模式、控制来源、限速后的指令、实测俯仰和 MPC 状态 |
+| /wbc/guide_balance | Guide 底层步态和 QP 状态 |
+
+行走转站立时先制动收步，四足接触且低速保持 0.15 s 后进入 stance。回到行走前先回正，经过 recover 和 release。Guide 始终自行计算腿部力矩。导航和技能运动指令超时 0.30 s 后撤销。MPC 采用 Guide 的 0.33 m 高度、零行走俯仰以及 0.4、0.3 m/s 和 0.5 rad/s 限速。时间常数暂沿用名义模型，待闭环验证。
+
+可在根目录依次单独运行以下带窗口的平地测试。每个脚本自启仿真并自动发指令，无需连接手柄或启动 QiNav。前者检查导航、技能、俯仰、接管、超时与急停，后者执行末端目标跟踪并沿用已有精度评估。
+
+```bash
+./scripts/check_control.sh --controller guide --viewer
+./scripts/check_mpc.sh --controller guide --viewer
+```
+
+## 站立俯仰手测
+
+等 WBC ready 后，松开 LT 和两个摇杆。十字键下低头、上抬头，松开保持。点左或右自动回正。先松开十字键再按 LT，可在保持机身倾角时操作机械臂。LT + 十字键上下仍然控制末端升降。退出到固定 PD 前先回正。
+
+手柄仅在 Guide 模式通过 wbc/input/guide_pitch_key 发送按键状态，超过 0.30 s 未收到更新会请求回正。正 Pitch 表示低头，限幅 ±0.22 rad，限速 0.25 rad/s。四足稳定 0.12 s 后才接受调节。以当前足心和目标基座位姿计算 Go2 三关节逆解，预留 0.05 rad 关节余量。pitch_limit 表示目标受限，pitch_stand 表示站立调姿，leveling 表示回正中。可用 /wbc/guide_balance 的 pitch_target 与 base_rpy[1] 比较目标和实测值。
+
+有行走指令时先撤销俯仰目标。调姿后需目标归零、实际俯仰小于 0.035 rad、俯仰角速度小于 0.12 rad/s 并稳定 0.10 s 后才允许起步。回正期间松开摇杆会取消行走。行走期间不执行主动俯仰。完整模式由技能或手柄通过仲裁申请站立，导航始终只发速度。
 
 ## 动态行走手测
 
@@ -50,9 +80,10 @@ RL 保留原 Policy、50 Hz 推理、500 Hz 关节 PD 和原有站立姿态控�
 
 - [核心算法与来源](../src/hetero_sim/guide/ORIGIN.md) 记录了 Humble 提交及修改。独立 guide_core 库只依赖 C++17，以仿真秒计时，默认周期 0.45 s，支撑比例 0.5。以 FR、FL、RR、RL 为 Guide 顺序，进入本项目时交换为 FL、FR、RL、RR。
 - [仿真接口](../src/hetero_sim/src/locomotion.hpp) 采集关节和机身状态，接收限速后的机身速度和切换状态，返回本项目顺序的 12 路力矩。固定站立沿用 P0 角度 (0, 0.8, −1.5) rad，Guide 的 Kp 和 Kd 为 80、3.5。与 RL 的保持增益不同。
-- D3-3 将实时重心、惯量和支撑力 QP 与 Guide 落足点、摆线和足端 PD 结合。离线验证覆盖两个对角支撑组合、收步和失去支撑。实际行走稳定性待手测。尚未接入真机 SDK。
+- D3-3 将实时重心、惯量和支撑力 QP 与 Guide 落足点、摆线和足端 PD 结合。离线验证覆盖两个对角支撑组合、收步和失去支撑。D3-3 行走已通过手测。尚未接入真机 SDK。
 - 离线测试不启动 ROS 节点或推进物理仿真。Guide 检查腿序、接触相、落足点、摆线边界、50 万次时钟更新。后端测试检查非法参数、无策略文件的 Guide 初始化、站姿 PD 和 RL 在 150 个合成输入帧上的力矩一致性。
 
 ```bash
-ctest --test-dir build/hetero_sim -R 'guide_core|guide_balance|locomotion_backends' --output-on-failure
+source install/setup.bash
+ctest --test-dir build/hetero_sim -R 'guide_|locomotion_backends|coordinator|whole_body_|parking' --output-on-failure
 ```

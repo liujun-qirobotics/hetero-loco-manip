@@ -1,9 +1,29 @@
+#include "teleop/command_mapper.hpp"
 #include "guide.hpp"
 #include <cmath>
 #include <stdexcept>
 using namespace guide;
 void check(bool ok) {if(!ok) throw std::runtime_error("Guide core test failed");}
 int main(){
+  teleop::CommandMapper mapper;
+  teleop::RemoteState pad;
+  pad.connected=true;
+  mapper.Update(pad);
+  mapper.Update(pad);
+  auto press=[&](teleop::Button b) {
+    pad.buttons.fill(false);
+    pad.buttons[static_cast<int>(b)]=true;
+    return mapper.Update(pad);
+  };
+  check(press(teleop::Button::Down).pitch_key==1);
+  check(press(teleop::Button::Up).pitch_key==-1);
+  check(press(teleop::Button::Left).pitch_key==2);
+  pad.l2=1;
+  check(press(teleop::Button::Down).pitch_key==0);
+  pad.buttons.fill(false);
+  mapper.Update(pad);
+  auto arm=press(teleop::Button::Down);
+  check(arm.pitch_key==0 && arm.arm_rate[2]<0);
   Legs q{};
   for(int i=0;i<12;++i) q[i]=i;
   check(swapOrder(q)==Legs{3,4,5,0,1,2,9,10,11,6,7,8});

@@ -1,3 +1,4 @@
+#include <std_msgs/msg/int8.hpp>
 #include "gripper.hpp"
 #include "navigation.hpp"
 #include "locomotion.hpp"
@@ -6,7 +7,7 @@
 #include <legged_wbc_interfaces/srv/set_mode.hpp>
 #include "robot_control.hpp"
 #include "mpc_control.hpp"
-#include "coordinator.hpp"
+#include "guide_handoff.hpp"
 #include "paper_kinematics.hpp"
 #include "viewer.hpp"
 #include "wrist.hpp"
@@ -33,19 +34,22 @@ double seconds() { return std::chrono::duration<double>(Clock::now().time_since_
 
 void run(const std::string& root) {
   auto node=std::make_shared<rclcpp::Node>("whole_body_sim");
-  Coordinator gate;
   const bool leveling=node->declare_parameter("walk_level",false);
   rcl_interfaces::msg::ParameterDescriptor startup;
   startup.read_only=true;
   const auto name=node->declare_parameter<std::string>("controller","rl",startup);
   auto backend=locomotion::create(name,root+"/policy",leveling);
   const bool isGuide=backend->balance()!=nullptr;
+  Coordinator gate(isGuide);
   const bool balance_enabled=node->declare_parameter("guide_balance",true,startup);
   using BalanceMsg=whole_body_interfaces::msg::GuideBalance;
   rclcpp::Publisher<BalanceMsg>::SharedPtr balance_pub;
   if(isGuide) balance_pub=node->create_publisher<BalanceMsg>("wbc/guide_balance",1);
-  const bool teleop_only=node->declare_parameter("teleop_only",false) || isGuide;
-  RCLCPP_INFO(node->get_logger(),"Leg backend: %s%s",name.c_str(),isGuide?(balance_enabled?" (LB+Y balance and trot)":" (fixed stand only)"):"");
+  const bool teleop_only=node->declare_parameter("teleop_only",false);
+  const bool guideUpper=isGuide && !teleop_only;
+  if(guideUpper && !balance_enabled)
+    throw std::invalid_argument("Guide navigation and skills require guide_balance");
+  RCLCPP_INFO(node->get_logger(),"Leg backend: %s%s",name.c_str(),isGuide?(balance_enabled?(guideUpper?" (navigation + skills)":" (LB+Y balance and trot)"):" (fixed stand only)"):"");
   bool holding=false,preparing=false,armed=false;
   using Mode=legged_wbc_interfaces::srv::SetMode;
   auto status_pub=node->create_publisher<wbc::WbcStatus>("wbc/status",1);
@@ -120,6 +124,7 @@ void run(const std::string& root) {
   double activated=-1;
   paper_model::Kinematics kin(m);
   auto params=whole_body::Parameters::load(root+"/config/paper_nominal.yaml");
+  if(isGuide) params.useGuide();
   if(leveling) params.walk.pitch=0;
   whole_body::Controller mpc(kin,params);
   bool close=false;
@@ -168,6 +173,17 @@ void run(const std::string& root) {
       res->queued=pad_status.last_request_accepted=true;
       res->reason=enable?"prepare WBC":"stand and hold";
     });
+  int pitch_key=2;
+  double pitch_deadline=0;
+  rclcpp::Subscription<std_msgs::msg::Int8>::SharedPtr pitch_input;
+  if(isGuide && balance_enabled)
+    pitch_input=node->create_subscription<std_msgs::msg::Int8>("wbc/input/guide_pitch_key",1,
+      [&](const std_msgs::msg::Int8& key) {
+        if((!armed && !guideUpper) || holding || preparing || gate.stopped) return;
+        // Latch a tap on level until the next up/down command.
+        if(key.data!=0 || pitch_key!=2) pitch_key=key.data;
+        pitch_deadline=seconds()+.30;
+      });
   auto manual=node->create_subscription<wbc::ManualCommand>("wbc/input/manual",1,
     [&](const wbc::ManualCommand& v){
       if(gate.stopped || holding || preparing || (teleop_only && !armed)) return;
@@ -262,7 +278,9 @@ void run(const std::string& root) {
       x.head<6>()<<pos,std::atan2(rot(1,0),rot(0,0)),pitch,std::atan2(rot(2,1),rot(2,2));
       for(int i=0;i<6;++i) x[6+i]=d->qpos[joints[12+i].q];
       try {
-        u=mpc.update(gate,control,x,activated>=0 && t-activated>=.5,feedback);
+        const bool active=activated>=0 && t-activated>=.5 &&
+          (!guideUpper || backend->balance()->blend>=1.);
+        u=mpc.update(gate,control,x,active,feedback);
         gate.expire(seconds());
         if(gate.session.empty() && feedback.mpc_active) {
           notify(u.session_id,wbc::SkillInterruption::WBC_INACTIVE);
@@ -312,8 +330,21 @@ void run(const std::string& root) {
       activated=t;
     }
     const double blend=activated<0?0.:ramp((t-activated)/.5);
-    if(!isGuide && blend==1.) control.step(u,t,dt,pitch,feedback.linear_speed<.09 && feedback.angular_speed<.25,touching.size());
-    if(previous!=control.mode && control.mode=="stance") {
+    const bool manualPitch=isGuide && gate.owner=="manual" && !preparing && !holding &&
+      !gate.stopped && seconds()<pitch_deadline && u.base_velocity==Speed{};
+    if(guideUpper && !manualPitch) pitch_key=2;
+    if(isGuide && !guideUpper && (!armed || seconds()>=pitch_deadline || u.base_velocity!=Speed{})) pitch_key=2;
+    if(guideUpper && manualPitch && std::abs(pitch_key)<=1) {
+      u.mode=Motion::STANCE;
+      u.pitch_target=backend->balance()->pitch+pitch_key*dt*whole_body::slew[3];
+    }
+    const bool slow=feedback.linear_speed<.09 && feedback.angular_speed<.25;
+    if(guideUpper && (gate.stopped || holding)) control=Handoff{};
+    else if(blend==1.) {
+      if(guideUpper) guideHandoff(control,*backend->balance(),u,t,dt,pitch,slow,touching.size());
+      else if(!isGuide) control.step(u,t,dt,pitch,slow,touching.size());
+    }
+    if(!isGuide && previous!=control.mode && control.mode=="stance") {
         anchored_at=t;
         initial_pitch=pitch;
         origin=pos;
@@ -323,17 +354,27 @@ void run(const std::string& root) {
     }
     if(!control.ready() && t-control.since>6.) throw std::runtime_error("Handoff timeout: "+control.mode);
     auto v=control.velocity;
-    if(isGuide) {
+    supportState.coordinated=guideUpper;
+    supportState.enabled=isGuide && balance_enabled && activated>=0 &&
+      (guideUpper?!holding:(!gate.stopped && (preparing || armed)));
+    if(guideUpper) {
+      supportState.pitchTarget=control.pitch_ref;
+    } else if(isGuide) {
       v={};
-      if(armed && !gate.stopped && u.mode==Motion::WALK)
-        std::copy_n(u.base_velocity.begin(),3,v.begin());
+      if(armed && !gate.stopped && u.mode==Motion::WALK) v=u.base_velocity;
+      if(supportState.enabled && armed && seconds()<pitch_deadline && std::abs(pitch_key)<=1)
+        supportState.pitchTarget=backend->balance()->pitch+pitch_key*dt*whole_body::slew[3];
     }
-    supportState.enabled=isGuide && balance_enabled && !gate.stopped && activated>=0 && (preparing || armed);
     const auto torque=backend->step({d,leg_joints,rot,pitch,dt,tick,supportState},
-      {v,control.mode=="landing",control.anchored(),control.mode=="release",
+      {v,!isGuide && control.mode=="landing",!isGuide && control.anchored(),!isGuide && control.mode=="release",
        ramp(t-control.since),activated<0?-1.:blend});
     for(int i=0;i<12;++i) d->ctrl[joints[i].actuator]=torque[i];
-    if(control.anchored()) {
+    if(isGuide) {
+      const auto& applied=*backend->balance();
+      v=applied.velocity;
+      if(guideUpper) guideFeedback(control,applied);
+    }
+    if(!isGuide && control.anchored()) {
       integral=std::clamp(integral+(control.pitch_ref-pitch)*dt,-.12,.12);
       Mat desired=initial*Eigen::AngleAxisd(control.pitch_ref-initial_pitch+integral,Vec::UnitY()).toRotationMatrix();
       double age=t-control.since;
@@ -376,7 +417,12 @@ void run(const std::string& root) {
       state.leg_valid=state.arm_valid=state.imu_valid=true;
       std::copy_n(d->xquat+4*base,4,state.base_quat_wxyz.begin());
       std::copy_n(d->qvel+3,3,state.base_angular_velocity.begin());
-      feedback.mode=t<1.?"warmup":isGuide?backend->balance()->mode:activated<0?"hold":blend<1.?"activate":control.mode;
+      feedback.mode=t<1.?"warmup":activated<0?"hold":blend<1.?"activate":control.mode;
+      if(isGuide && teleop_only && t>=1.) feedback.mode=backend->balance()->mode;
+      if(guideUpper && t>=1. && activated>=0) {
+        if(holding || gate.stopped) feedback.mode="hold";
+        else if(backend->balance()->blend<1.) feedback.mode="activate";
+      }
       pad_status.header=state.header;
       pad_status.feedback_fresh=true;
       pad_status.mode=gate.stopped?wbc::WbcStatus::FAULT:
@@ -386,11 +432,12 @@ void run(const std::string& root) {
       pad_status.command_valid=pad_status.mode==wbc::WbcStatus::WBC;
       std::copy_n(v.begin(),3,pad_status.applied_base_velocity.begin());
 
+      feedback.sim_time=t;
       feedback.owner=gate.owner;
       feedback.reason=gate.reason;
       feedback.base_velocity=v;
       feedback.pitch=pitch;
-      feedback.pitch_target=control.pitch_ref;
+      feedback.pitch_target=isGuide?backend->balance()->pitch:control.pitch_ref;
       feedback.support_count=touching.size();
       geometry_msgs::msg::PoseStamped p;
       p.header=state.header;
@@ -422,6 +469,7 @@ void run(const std::string& root) {
         msg.solved=report.solved;
         msg.mass=report.body.mass;
         msg.blend=report.blend;
+        msg.pitch_target=report.pitch;
         msg.base_rpy={x[5],pitch,x[3]};
         for(int i=0;i<3;++i) {
           msg.com[i]=report.body.com[i];

@@ -1,9 +1,11 @@
 #include "locomotion.hpp"
+#include "guide_handoff.hpp"
+#include "mpc_control.hpp"
 #include <iostream>
 using namespace guide;
 void check(bool ok,const char* what){if(!ok)throw std::runtime_error(what);}
 int main(int argc,char** argv) {
-  if(argc!=2)return 1;
+  if(argc!=3)return 1;
   Composite body;
   body.com<<0,0,.33;
   body.mass=20;
@@ -90,6 +92,113 @@ int main(int argc,char** argv) {
   }
   std::cout<<"mass "<<extended.mass<<" COM change "<<(extended.com-folded.com).transpose()
            <<" Fz "<<report->forces.row(2)<<std::endl;
+  // Static snapshots, real coordinator, OCS2, Guide and QP. No mj_step.
+  {
+    auto params=whole_body::Parameters::load(argv[2]);
+    params.useGuide();
+    check(params.walk.height==.33 && params.walk.pitch==0,"Guide nominal pose");
+    whole_body::Kin kin(m.get());
+    whole_body::Controller mpc(kin,params);
+    whole_body::Physical x;
+    x<<-.55,0,.334,0,0,0,0,1.776,-.587,0,-1.1,0;
+    Coordinator gate(true);
+    Handoff h;
+    whole_body::Feedback feedback;
+    state.support.coordinated=true;
+    double t=0;
+    auto apply=[&](const Motion& input,int ticks) {
+      for(int k=0;k<ticks;++k) {
+        t+=.002;
+        guideHandoff(h,*report,input,t,.002,0,true,4);
+        state.support.pitchTarget=h.pitch_ref;
+        cmd.velocity=h.velocity;
+        backend->step(state,cmd);
+        check(report->solved,"coordinated QP");
+        guideFeedback(h,*report);
+        check(h.pitch_ref==0 || (h.velocity==Speed{} && !report->moving),"exclusive pitch");
+      }
+    };
+    Motion drive;
+    drive.mode=Motion::WALK;
+    drive.base_velocity={.6,0,0};
+    check(gate.input("navigation",drive,t),"navigation input");
+    apply(gate.command(),1);
+    check(h.velocity[0]>.0009 && h.velocity[0]<.0011,"first slew step passed");
+    for(int i=0;i<5;++i) {
+      check(gate.input("navigation",drive,t),"navigation renewal");
+      apply(gate.command(),100);
+    }
+    check(h.velocity[0]==.4,"applied Guide cap");
+    check(gate.start(t) && !gate.input("navigation",drive,t),"navigation preempted");
+    whole_body::Goal g;
+    g.session_id=gate.session;
+    g.mode=Motion::STANCE;
+    const auto pose=kin.evaluate(x);
+    const Eigen::Quaterniond q(pose.linear());
+    g.orientation_wxyz={q.w(),q.x(),q.y(),q.z()};
+    g.position={pose(0,3),pose(1,3),pose(2,3)-.04};
+    g.guided=true;
+    g.pitch_reference=.19;
+    std::copy_n(x.data()+6,6,g.arm_reference.begin());
+    bool pitched=false;
+    for(int i=0;i<100;++i) {
+      check(mpc.accept(g,gate,t),"stance goal");
+      const auto motion=mpc.update(gate,h,x,true,feedback);
+      check(!feedback.mpc_active || h.mode=="stance","wait for stance");
+      apply(motion,10);
+      pitched|=std::abs(h.pitch_ref)>1e-4;
+    }
+    check(pitched && feedback.mpc_active && h.mode=="stance","standing MPC pitch");
+    g.mode=Motion::WALK;
+    g.guided=false;
+    g.park=true;
+    g.parking_xy_yaw={-.35,0,0};
+    for(int i=0;i<100;++i) {
+      check(mpc.accept(g,gate,t),"walk goal");
+      const auto motion=mpc.update(gate,h,x,true,feedback);
+      check(!feedback.mpc_active || h.mode=="walk","wait for recovery");
+      apply(motion,10);
+    }
+    check(feedback.mpc_active && h.velocity[0]>.01,"walking MPC speed");
+    gate.expire(t+.4);
+    apply(mpc.update(gate,h,x,true,feedback),500);
+    check(!feedback.mpc_active && !report->moving && h.velocity==Speed{},"expired skill stop");
+    state.support.coordinated=false;
+  }
+  // Exercise the pitch interlock with independent desired and measured angles.
+  for(double sign:{1.,-1.}) {
+    state.support.pitchTarget=sign*.5;
+    for(int k=0;k<450;++k) {
+      const double last=report->pitch;
+      backend->step(state,cmd);
+      check(report->solved && std::abs(report->pitch-last)<=.000501,"pitch slew");
+    }
+    check(std::abs(report->pitch-sign*whole_body::guide_magnitude[3])<1e-8,"standing pitch bounds");
+    check(std::string(report->mode)=="pitch_stand","tilted stance");
+    Eigen::Map<Mat> actual(d->xmat+9*base);
+    const Mat original=actual;
+    actual=Eigen::AngleAxisd(sign*.10,Vector3::UnitY()).toRotationMatrix();
+    cmd.velocity={.2,0,0};
+    for(int k=0;k<420;++k) {
+      backend->step(state,cmd);
+      check(std::string(report->mode)=="leveling","no steps until physically level");
+    }
+    check(report->pitch==0,"zero pitch before walking");
+    actual=original;
+    for(int k=0;k<70;++k)backend->step(state,cmd);
+    check(std::string(report->mode)=="trot" && report->pitch==0,"level then walk");
+    state.support.pitchTarget=0;
+    cmd.velocity={};
+    for(int k=0;k<300;++k)backend->step(state,cmd);
+  }
+  const int knee=2*joints[2].id+1;
+  const double saved=m->jnt_range[knee];
+  m->jnt_range[knee]=-1.9;
+  state.support.pitchTarget=.1;
+  backend->step(state,cmd);
+  check(report->pitch==0 && std::string(report->mode)=="pitch_limit","IK range guard");
+  m->jnt_range[knee]=saved;
+  state.support.pitchTarget=0;
   // Feed stationary snapshots to isolate scheduling from closed-loop dynamics.
   for(Point input:{Point{.2,0,0},Point{0,-.15,0},Point{0,0,.25}}) {
     cmd.velocity=input;

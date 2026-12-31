@@ -95,7 +95,7 @@ class Server : public rclcpp::Node {
     out.reason=req.verify_only?"verified":"planned";
   }
  public:
-  explicit Server(mjModel* m):Node("parking_planner"),planner(m),kin(m) {
+  explicit Server(mjModel* m):Node("parking_planner"),planner(m,declare_parameter<std::string>("controller","rl")=="guide"),kin(m) {
     poses=create_subscription<Base>("sim/base_pose",1,[this](Base::SharedPtr msg){base=msg;});
     states=create_subscription<Robot>("wbc/robot_state",1,[this](Robot::SharedPtr msg){robot=msg;});
     commands=create_subscription<Control>("wbc/control_state",1,[this](Control::SharedPtr msg){

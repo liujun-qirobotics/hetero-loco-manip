@@ -50,7 +50,12 @@ MappedInput CommandMapper::Update(const RemoteState& s){
    result.arm_rate[0]=deadzone(s.ry)*config_.axis_signs[3]*config_.arm_xy_rate;
    result.arm_rate[1]=-deadzone(s.rx)*config_.axis_signs[2]*config_.arm_xy_rate;
    result.arm_rate[2]=(int(s.pressed(Button::Up))-int(s.pressed(Button::Down)))*config_.arm_z_rate;
-  }else result.velocity[2]=-deadzone(s.rx)*config_.axis_signs[2]*config_.max_yaw;
+  }else {
+   result.velocity[2]=-deadzone(s.rx)*config_.axis_signs[2]*config_.max_yaw;
+   // Positive Ry turns the nose down. Horizontal D-pad requests level.
+   result.pitch_key=(s.pressed(Button::Left)||s.pressed(Button::Right))?2:
+       int(s.pressed(Button::Down))-int(s.pressed(Button::Up));
+  }
  }
  return result;
 }

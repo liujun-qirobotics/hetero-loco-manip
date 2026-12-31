@@ -11,11 +11,16 @@ struct Support {
   std::array<int,4> feet{};
   std::array<int,4> contactIndex{-1,-1,-1,-1};
   bool enabled=false;
+  double pitchTarget=0;
+  bool coordinated=false;
 };
 struct Report {
   Composite body;
   FootMatrix forces=FootMatrix::Zero();
   double blend=0;
+  double pitch=0;
+  Point velocity{};
+  bool moving=false;
   bool solved=false;
   const char* mode="fixed_stand";
 };
@@ -29,6 +34,8 @@ class Stance {
   FootMatrix nominal_,start_;
   Vector3 speed_=Vector3::Zero();
   bool moving_=false;
+  double pitch_=0,levelTime_=0,quiet_=0;
+  bool leveling_=false;
   double settle_=0;
   double elapsed_=0;
   std::vector<double> jac_;

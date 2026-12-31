@@ -1,6 +1,8 @@
 # Go2 + Piper 分层控制仿真
 
-[D3-3 站立平衡与动态行走](docs/guide.md) 已接入。默认使用 RL，Guide 支持手柄控制站立、对角小跑和机械臂。
+[D4 名义 MPC 联调与螺旋测试](docs/d4.md) 使用 `./scripts/check_d4.sh`，平地仿真与指令由脚本启动。
+
+[D3-5 Guide 与上层控制接口](docs/guide.md) 已接入。住宅启动脚本默认使用 Guide，可用 `--controller rl` 切换。支持手柄、QiNav 速度和上层名义 MPC。
 
 手柄单独测试见 [遥操与按键映射](teleop.md)，运行 `./scripts/run_mujoco.sh --teleop-only`。
 

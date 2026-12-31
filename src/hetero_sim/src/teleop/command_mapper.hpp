@@ -16,7 +16,7 @@ struct MapperConfig {
  std::array<Button,3> mode_buttons{Button::Y,Button::A,Button::X};
  static MapperConfig Load(const std::string& path);
 };
-struct MappedInput {ModeRequest mode{ModeRequest::None};std::array<float,3> velocity{},arm_rate{},arm_rpy_rate{};int gripper{};bool connected{},arm_layer{},orientation_layer{};};
+struct MappedInput {int pitch_key{};ModeRequest mode{ModeRequest::None};std::array<float,3> velocity{},arm_rate{},arm_rpy_rate{};int gripper{};bool connected{},arm_layer{},orientation_layer{};};
 class CommandMapper {
  public:
   explicit CommandMapper(MapperConfig config={}):config_(config){}

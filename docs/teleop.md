@@ -1,13 +1,13 @@
 # 住宅手柄独立测试
 
-若需切换四足控制器，见 [Guide 与 RL 后端](guide.md)。以下行走操作适用于默认 RL 后端。
+若需切换四足控制器，见 [Guide 与 RL 后端](guide.md)。住宅脚本默认使用 Guide。以下为 RL 对照操作，Guide 俯仰按键见上方链接。
 仅用于 MuJoCo 仿真。使用 Linux Xbox 手柄接口，输入读取和按键映射复制自 Deploy 的 legged_teleop，参数见 [teleop.yaml](../src/hetero_sim/config/teleop.yaml)。首次构建使用 ./scripts/build.sh。
 
 ```bash
 cd /home/ub/wbc/hetero-loco-manip
 export ROS_DOMAIN_ID=120
 source scripts/setup_sim_env.sh
-./scripts/run_mujoco.sh --teleop-only
+./scripts/run_mujoco.sh --teleop-only --controller rl
 ```
 
 默认采用 Go2 FixStand 的最终站姿，每条腿的髋、大腿、小腿目标依次为 0、0.8、−1.5 rad。行走附加 Pitch 补偿默认关闭，站立姿态控制保留。夹爪启动时闭合，单指目标范围 0 至 40 mm，速度 35 mm/s，完整开合单程约 1.14 s。

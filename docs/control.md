@@ -1,5 +1,6 @@
 # Phase 2 · ROS 2 控制接口与仿真交接
 
+Guide 的俯仰范围及轨迹接口见 [D4 联调说明](d4.md)。下文的原始范围适用于 RL 对照。
 在本仓库根目录执行。平台为 ROS 2 Humble、MuJoCo 平地、Go2 + Piper。新入口为 live_sim，原有 phase_one 继续用于固定工况回归。
 
 ```bash

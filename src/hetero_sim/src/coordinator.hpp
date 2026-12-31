@@ -10,6 +10,7 @@ using Speed=std::array<double,3>;
 
 // Single-threaded. Deadlines use steady seconds, never the simulated clock.
 class Coordinator {
+  double pitchLimit_;
   double deadline=0;
   uint64_t sequence=0;
   Motion request;
@@ -20,6 +21,7 @@ class Coordinator {
     request=Motion{};
   }
  public:
+  explicit Coordinator(bool guide=false):pitchLimit_(guide?whole_body::guide_magnitude[3]:whole_body::magnitude[3]) {}
   std::string owner="idle",session,reason="startup";
   bool stopped=false;
   void expire(double now) {
@@ -70,7 +72,7 @@ class Coordinator {
     const auto& limits=whole_body::magnitude;
     for(int i=0;i<3;++i)
       cmd.base_velocity[i]=std::clamp(cmd.base_velocity[i],-limits[i],limits[i]);
-    cmd.pitch_target=std::clamp(cmd.pitch_target,-limits[3],limits[3]);
+    cmd.pitch_target=std::clamp(cmd.pitch_target,-pitchLimit_,pitchLimit_);
     for(auto& v:cmd.arm_velocity) v=std::clamp(v,-whole_body::arm_speed,whole_body::arm_speed);
     owner=source;
     reason="active";
@@ -92,7 +94,7 @@ struct Handoff {
     since=t;
     stable=0;
   }
-  void step(const Motion& u,double t,double dt,double pitch,bool slow,int feet) {
+  void step(const Motion& u,double t,double dt,double pitch,bool slow,int feet,bool guide=false) {
     bool stand=u.mode==Motion::STANCE;
     if(mode=="walk" && stand) change("brake",t);
     if((mode=="brake" || mode=="landing") && !stand) change("walk",t);
@@ -106,9 +108,9 @@ struct Handoff {
       bool stationary=velocity==Speed{} && slow;
       stable=stationary && feet==4?stable+dt:0;
       if(stable>=.15) {
-        pitch_ref=pitch;
+        pitch_ref=guide?0.:pitch;
         change("stance",t);
-      } else if(mode=="brake" && t-since>1.8 && stationary && feet<4) change("landing",t);
+      } else if(!guide && mode=="brake" && t-since>1.8 && stationary && feet<4) change("landing",t);
     } else if(anchored()) {
       double goal=mode=="stance"?u.pitch_target:0;
       pitch_ref+=std::clamp(goal-pitch_ref,-whole_body::slew[3]*dt,whole_body::slew[3]*dt);

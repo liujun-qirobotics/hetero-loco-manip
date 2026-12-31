@@ -1,6 +1,7 @@
 <package format="3"><name>hetero_sim</name><version>0.1.0</version>
 <description>Go2 and Piper hierarchical control simulation</description><maintainer email="maintainer@example.org">Project maintainers</maintainer><license>See third-party asset terms</license>
 <depend>livox_ros_driver2</depend>
+<depend>std_msgs</depend>
 <depend>pinocchio</depend>
 <depend>legged_wbc_interfaces</depend><depend>whole_body_interfaces</depend><depend>std_srvs</depend>
 <buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>sensor_msgs</depend><depend>geometry_msgs</depend><depend>ocs2_sqp</depend><depend>eigen</depend><depend>glfw3</depend><depend>rosgraph_msgs</depend><depend>yaml-cpp</depend>

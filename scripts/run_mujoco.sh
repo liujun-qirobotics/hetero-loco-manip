@@ -3,7 +3,7 @@ set -eo pipefail
 cd "$(dirname "$0")/.."
 source scripts/setup_sim_env.sh
 viewer=true
-controller=rl
+controller=guide
 gamepad=true
 teleop=false
 objects=true
@@ -21,10 +21,10 @@ while (($#)); do
 done
 case "$controller" in
   rl) ;;
-  guide) teleop=true; echo "Guide D3-3 | manual balance + trot + arm | no navigation" ;;
+  guide) echo "Guide D3-5 | teleop-only=$teleop" ;;
   *) echo "Unknown controller: $controller (rl|guide)" >&2; exit 2 ;;
 esac
-if $teleop && ! $gamepad && [[ $controller == rl ]]; then echo "teleop-only requires gamepad" >&2; exit 2; fi
+if $teleop && ! $gamepad; then echo "teleop-only requires gamepad" >&2; exit 2; fi
 logs=$(mktemp -d "$PWD/log/home-XXXXXXXX")
 echo "仿真日志 $logs"
 pids=()
@@ -44,15 +44,17 @@ start() {
 sensors=false
 if ! $teleop; then
   sensors=true
-  start parking scripts/run_parking.sh
+  start parking scripts/run_parking.sh --ros-args -p controller:="$controller"
   start vision scripts/run_vision.sh
   start skills scripts/run_skills.sh --ros-args -p transport:=true -p deploy_objects:="$objects"
 fi
 if $gamepad; then
   prefix=$(ros2 pkg prefix hetero_sim)
   echo "Gamepad ${GAMEPAD_DEVICE:-/dev/input/js0} | LB+Y WBC | LB+A Hold | LB+X Stand"
+  guide_pitch=false
+  if [[ $controller == guide ]]; then guide_pitch=true; echo "D-pad down/up: nose down/up | left/right: level"; fi
   start gamepad "$prefix/lib/hetero_sim/gamepad_node" --ros-args \
-    -p config:="$PWD/src/hetero_sim/config/teleop.yaml" -p device:="${GAMEPAD_DEVICE:-/dev/input/js0}"
+    -p guide_pitch:="$guide_pitch" -p teleop_only:="$teleop" -p config:="$PWD/src/hetero_sim/config/teleop.yaml" -p device:="${GAMEPAD_DEVICE:-/dev/input/js0}"
 fi
 start simulation scripts/run_control.sh --ros-args -p viewer:="$viewer" -p residential:=true \
   -p grasp:=true -p wrist:="$sensors" -p blue_target:=true -p navigation.enabled:="$sensors" \

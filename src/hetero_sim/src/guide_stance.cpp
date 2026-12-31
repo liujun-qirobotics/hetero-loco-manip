@@ -1,5 +1,6 @@
 // Feedback adapted from Guide StateBalanceTest.cpp. All vectors in world axes.
 #include "guide_stance.hpp"
+#include "motion_limits.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -19,6 +20,34 @@ Composite composite(const mjModel* m,const mjData* d,int base) {
   return body;
 }
 
+// Go2 X-Y-Y leg IK, negative knee branch. Keep the foot centres fixed in
+// world coordinates and check the model's joint ranges before accepting tilt.
+static bool reachable(const Support& s,const std::vector<Joint>& legs,
+                      const FootMatrix& feet,const Vector3& origin,const Matrix3& rot) {
+  const auto* m=s.model;
+  for(int i=0;i<4;++i) {
+    auto offset=[&](int k){return Read3(m->body_pos+3*m->jnt_bodyid[legs[3*i+k].id]);};
+    const Vector3 p=rot.transpose()*(feet.col(i)-origin)-offset(0);
+    const double side=offset(1).y(), upper=-offset(2).z();
+    const Vector3 tip=Read3(m->geom_pos+3*s.feet[i]);
+    const double lower=tip.norm();
+    const double z2=p.y()*p.y()+p.z()*p.z()-side*side;
+    if(z2<=0 || upper<=0 || lower<=0) return false;
+    const double z=std::sqrt(z2);
+    const double c=(z2+p.x()*p.x()-upper*upper-lower*lower)/(2*upper*lower);
+    if(std::abs(c)>=1) return false;
+    const double bend=-std::acos(c);
+    const double q[]={std::atan2(p.y(),-p.z())-std::atan2(side,z),
+      std::atan2(-p.x(),z)-std::atan2(lower*std::sin(bend),upper+lower*c),
+      bend-std::atan2(-tip.x(),-tip.z())};
+    for(int k=0;k<3;++k) {
+      const auto* range=m->jnt_range+2*legs[3*i+k].id;
+      if(!std::isfinite(q[k]) || q[k]<range[0]+.05 || q[k]>range[1]-.05) return false;
+    }
+  }
+  return true;
+}
+
 Legs Stance::update(const Support& s,const mjData* d,const std::vector<Joint>& legs,
                     const Legs& fixed,double dt,const Point& command) {
   const auto* m=s.model;
@@ -28,7 +57,8 @@ Legs Stance::update(const Support& s,const mjData* d,const std::vector<Joint>& l
     report.mode=reason;
     elapsed_=settle_=0;
     speed_.setZero();
-    moving_=false;
+    moving_=leveling_=false;
+    pitch_=levelTime_=quiet_=0;
     phase_={};
     wave_=WaveGenerator(.45,.60);
     qp_.reset();
@@ -61,10 +91,35 @@ Legs Stance::update(const Support& s,const mjData* d,const std::vector<Joint>& l
     nominal_=heading.transpose()*(feet.colwise()-pos);
   }
   const Vector3 vel=Read3(d->qvel+v);
-  const double limit[]={.4,.3,.5},slew[]={.65,.5,1.2};
+  // A single 500 Hz slew increment must pass even when smaller than stick deadband.
+  const double deadband=s.coordinated?1e-6:.015;
+  const bool walk=std::any_of(command.begin(),command.end(),
+    [deadband](double x){return std::isfinite(x) && std::abs(x)>deadband;});
+  const double measured=std::asin(std::clamp(-R(2,0),-1.,1.));
+  const bool still=!moving_ && count==4 && elapsed_>=.45 && vel.norm()<.09 && omega.norm()<.35;
+  quiet_=still?quiet_+dt:0;
+  const double maxPitch=whole_body::guide_magnitude[3],delta=whole_body::slew[3]*dt;
+  double goalPitch=0;
+  if(!walk && !moving_ && count==4 && std::isfinite(s.pitchTarget))
+    goalPitch=quiet_>=.12?std::clamp(s.pitchTarget,-maxPitch,maxPitch):pitch_;
+  if(walk && !moving_ && std::abs(measured)>.035) leveling_=true;
+  const double next=pitch_+std::clamp(goalPitch-pitch_,-delta,delta);
+  auto attitude=[&](double p)->Matrix3 {
+    return desired_*Eigen::AngleAxisd(p,Vector3::UnitY()).toRotationMatrix();
+  };
+  const bool limited=std::abs(next)>std::abs(pitch_) &&
+    !reachable(s,legs,feet,anchor_,attitude(next));
+  if(!limited) pitch_=next;
+  if(pitch_!=0) leveling_=true;
+  levelTime_=(pitch_==0 && still && std::abs(measured)<.035 && std::abs(omega.y())<.12)
+    ?levelTime_+dt:0;
+  if(levelTime_>=.10) leveling_=false;
+  report.pitch=pitch_;
+  const auto& limit=whole_body::guide_magnitude;
+  const double slew[]={.65,.5,1.2};
   for(int i=0;i<3;++i) {
-    const double target=elapsed_>=.45 && std::isfinite(command[i]) &&
-      std::abs(command[i])>.015?std::clamp(command[i],-limit[i],limit[i]):0.;
+    const double target=!leveling_ && elapsed_>=.45 && std::isfinite(command[i]) &&
+      std::abs(command[i])>deadband?std::clamp(command[i],-limit[i],limit[i]):0.;
     speed_[i]+=std::clamp(target-speed_[i],-slew[i]*dt,slew[i]*dt);
   }
   const bool trot=!speed_.isZero(1e-6);
@@ -102,7 +157,7 @@ Legs Stance::update(const Support& s,const mjData* d,const std::vector<Joint>& l
     const double diff=std::atan2(std::sin(ref-yaw),std::cos(ref-yaw));
     desired_=Eigen::AngleAxisd(yaw+std::clamp(diff,-.15,.15),Vector3::UnitZ()).toRotationMatrix();
   }
-  const Eigen::AngleAxisd error(desired_*R.transpose());
+  const Eigen::AngleAxisd error(attitude(pitch_)*R.transpose());
   Vector3 acc=150*(anchor_-pos)+25*(goal-vel);
   if(moving_) acc.head<2>()=70*(anchor_-pos).head<2>()+10*(goal-vel).head<2>();
   acc=acc.cwiseMax(-3.).cwiseMin(3.);
@@ -113,7 +168,11 @@ Legs Stance::update(const Support& s,const mjData* d,const std::vector<Joint>& l
   const double a=std::min(1.,elapsed_/.45);
   report.blend=a*a*(3-2*a);
   report.solved=true;
+  report.moving=moving_;
+  report.velocity={speed_[0],speed_[1],speed_[2]};
   report.mode=a<1?"balance_ramp":"balance_stand";
+  if(leveling_) report.mode=(walk || goalPitch==0)?"leveling":"pitch_stand";
+  if(limited) report.mode="pitch_limit";
   if(moving_) report.mode=trot?"trot":"trot_stop";
   jac_.resize(3*m->nv);
   Eigen::Map<Eigen::Matrix<double,3,Eigen::Dynamic,Eigen::RowMajor>> J(jac_.data(),3,m->nv);

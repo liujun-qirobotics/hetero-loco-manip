@@ -39,7 +39,7 @@ Input Dynamics::project(const State& z,Input u) const {
     if(!active(i)) {u[i]=0; continue;}
     // A measured stance entry angle can already be outside the target box.
     // In that case converge to the nearest limit at the actual handoff slew rate.
-    const double target=std::clamp(u[i],-magnitude[i],magnitude[i]);
+    const double target=std::clamp(u[i],-params_.limits[i],params_.limits[i]);
     u[i]=z[i]+std::clamp(target-z[i],-dt*slew[i],dt*slew[i]);
   }
   for(int i=4;i<10;++i) u[i]=std::clamp(u[i],-arm_speed,arm_speed);

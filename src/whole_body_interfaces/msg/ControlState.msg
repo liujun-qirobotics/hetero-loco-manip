@@ -21,3 +21,6 @@ bool payload_present
 float64[3] payload_xyz
 bool bilateral
 bool grounded
+# Simulation time and the current world target used for MPC error reporting.
+float64 sim_time
+float64[3] mpc_reference_xyz
