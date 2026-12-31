@@ -1,4 +1,5 @@
 #include <std_msgs/msg/int8.hpp>
+#include <std_msgs/msg/string.hpp>
 #include "gripper.hpp"
 #include "navigation.hpp"
 #include "locomotion.hpp"
@@ -124,10 +125,15 @@ void run(const std::string& root) {
   double activated=-1;
   paper_model::Kinematics kin(m);
   auto params=whole_body::Parameters::load(root+"/config/paper_nominal.yaml");
-  if(isGuide) params.useGuide();
+  if(isGuide) {
+    params.useGuide();
+    params.reachWeight=node->declare_parameter("walk_reach_weight",0.,startup);
+    if(!std::isfinite(params.reachWeight) || params.reachWeight<0)
+      throw std::invalid_argument("Invalid walk_reach_weight");
+  }
   if(leveling) params.walk.pitch=0;
   whole_body::Controller mpc(kin,params);
-  bool close=false;
+  bool close=false,guidedReach=false;
   auto skill=node->create_subscription<Motion>("wbc/input/motion",1,[&](const Motion& cmd){
     auto id=gate.session;
     if(gate.input("skill",cmd,seconds())) mpc.clear();
@@ -135,7 +141,10 @@ void run(const std::string& root) {
   });
   auto goals=node->create_subscription<whole_body::Goal>("wbc/input/mpc_goal",1,[&](const whole_body::Goal& g){
     auto id=gate.session;
-    if(mpc.accept(g,gate,seconds())) close=g.close_gripper && g.mode==whole_body::Goal::STANCE;
+    if(mpc.accept(g,gate,seconds())) {
+      close=g.close_gripper && g.mode==whole_body::Goal::STANCE;
+      guidedReach=g.guided && !close && g.mode==whole_body::Goal::STANCE;
+    }
     if(gate.session.empty()) notify(id,wbc::SkillInterruption::WBC_INACTIVE);
   });
   Motion u;
@@ -211,9 +220,22 @@ void run(const std::string& root) {
     m->geom_friction[3*ground+1]=.005;
     m->geom_friction[3*ground+2]=.0001;
   }
-  const int payload=grasp?lookup(m,mjOBJ_GEOM,objects?"apple_contact":"payload_box"):-1;
+  const int payload=grasp && !objects?lookup(m,mjOBJ_GEOM,"payload_box"):-1;
+  const int apple=objects?lookup(m,mjOBJ_BODY,"Apple_01"):-1;
   const int banana=objects?lookup(m,mjOBJ_BODY,"Banana_01"):-1;
   const int can=objects?lookup(m,mjOBJ_BODY,"Can_01"):-1;
+  int selected=apple;
+  std::string selectedName=objects?"Apple_01":"";
+  // Selection only changes measurement routing. Never move or attach a body.
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr selection;
+  if(objects) selection=node->create_subscription<std_msgs::msg::String>(
+    "sim/payload_target",1,[&](std_msgs::msg::String::ConstSharedPtr msg){
+      if(msg->data=="Apple_01") selected=apple;
+      else if(msg->data=="Banana_01") selected=banana;
+      else if(msg->data=="Can_01") selected=can;
+      else return;
+      selectedName=msg->data;
+    });
   const int pads[]={lookup(m,mjOBJ_BODY,"link7"),lookup(m,mjOBJ_BODY,"link8")};
   const Joint fingers[]={joint(m,"finger1"),joint(m,"finger2")};
   const int tcp=lookup(m,mjOBJ_SITE,"grasp_tcp");
@@ -236,6 +258,25 @@ void run(const std::string& root) {
     navigation=std::make_unique<Navigation>(*node,dt);
   }
   auto wake=Clock::now();
+  // Fault the controller, not the simulation process. Hold the measured arm
+  // pose while Guide returns to level. A reset requires an explicit stop service call.
+  auto groundFault=[&](int geom,double gap) {
+    if(gate.stopped) return;
+    const char* name=mj_id2name(m,mjOBJ_GEOM,geom);
+    const char* body=mj_id2name(m,mjOBJ_BODY,m->geom_bodyid[geom]);
+    RCLCPP_ERROR(node->get_logger(),
+      "Ground protection: body=%s geom=%s id=%d clearance=%.5f tcp_z=%.5f payload=%s t=%.3f",
+      body?body:"unnamed",name?name:"unnamed",geom,gap,d->site_xpos[3*tcp+2],selectedName.c_str(),d->time);
+    notify(gate.session,wbc::SkillInterruption::WBC_INACTIVE);
+    gate.stop(true);
+    gate.reason="ground_contact";
+    mpc.clear();
+    u=Motion{};
+    preparing=armed=false;
+    feedback.mpc_active=false;
+    for(int i=0;i<6;++i) feedback.arm_target[i]=d->qpos[joints[12+i].q];
+  };
+  const int fingerGeoms[]={lookup(m,mjOBJ_GEOM,"finger1_mesh"),lookup(m,mjOBJ_GEOM,"finger2_mesh")};
   for(int tick=0;rclcpp::ok();++tick) {
     const double t=d->time;
     mj_forward(m,d);
@@ -243,27 +284,40 @@ void run(const std::string& root) {
     const Vec pos=Eigen::Map<Vec>(d->xpos+3*base);
     const double pitch=std::asin(std::clamp(-rot(2,0),-1.,1.));
     feedback.payload_present=grasp;
-    if(grasp) std::copy_n(d->geom_xpos+3*payload,3,feedback.payload_xyz.begin());
+    feedback.payload_id=selectedName;
+    if(objects) std::copy_n(d->xpos+3*selected,3,feedback.payload_xyz.begin());
+    else if(grasp) std::copy_n(d->geom_xpos+3*payload,3,feedback.payload_xyz.begin());
     bool touch[2]={};
     feedback.grounded=false;
     guide::Support supportState{m,base,feet};
     std::set<int> touching;
     for(int i=0;i<d->ncon;++i) {
       int a=d->contact[i].geom1,b=d->contact[i].geom2;
-      if(grasp && (a==payload || b==payload)) {
-        const int other=a==payload?b:a;
+      const bool first=objects?m->geom_bodyid[a]==selected:a==payload;
+      const bool second=objects?m->geom_bodyid[b]==selected:b==payload;
+      if(grasp && (first || second)) {
+        const int other=first?b:a;
         feedback.grounded|=other==ground;
         for(int k=0;k<2;++k) touch[k]|=m->geom_bodyid[other]==pads[k];
         continue;
       }
       if(a!=ground && b!=ground) continue;
       int g=a==ground?b:a;
-      if(objects && (m->geom_bodyid[g]==banana || m->geom_bodyid[g]==can)) continue;
-      if(std::find(feet.begin(),feet.end(),g)==feet.end())
-        throw std::runtime_error("Unexpected ground contact");
+      if(objects && (m->geom_bodyid[g]==apple || m->geom_bodyid[g]==banana || m->geom_bodyid[g]==can)) continue;
+      if(std::find(feet.begin(),feet.end(),g)==feet.end()) {
+        if(!objects) throw std::runtime_error("Unexpected ground contact");
+        groundFault(g,d->contact[i].dist);
+        continue;
+      }
       if(isGuide && d->contact[i].efc_address>=0)
         supportState.contactIndex[std::find(feet.begin(),feet.end(),g)-feet.begin()]=i;
       touching.insert(g);
+    }
+    if(objects && !gate.stopped && control.mode=="stance" && d->site_xpos[3*tcp+2]<.06) {
+      for(int geom:fingerGeoms) {
+        const double gap=mj_geomDistance(m,d,geom,ground,.01,nullptr);
+        if(gap<.002) groundFault(geom,gap);
+      }
     }
     feedback.bilateral=touch[0] && touch[1];
     if(!pos.allFinite() || !rot.allFinite() || pos.z()<.16 || std::abs(pitch)>.8)
@@ -388,7 +442,14 @@ void run(const std::string& root) {
         // Deploy starts joints 2 and 3 at a limit. Never jump into the margin.
         const double lo=std::min(q,m->jnt_range[2*j.id]+.03);
         const double hi=std::max(q,m->jnt_range[2*j.id+1]-.03);
-        q=std::clamp(q+dt*u.arm_velocity[i],lo,hi);
+        double rate=u.arm_velocity[i];
+        if(objects && feedback.mpc_active && control.mode=="stance" && !gripper.closed &&
+           selected==banana && guidedReach) {
+          // During unloaded reach, bleed off accumulated servo tracking error.
+          // Do not let a lagging arm build up a large position command.
+          rate=std::clamp(rate-4.*(q-d->qpos[j.q]),-.75,.75);
+        }
+        q=std::clamp(q+dt*rate,lo,hi);
       }
       d->ctrl[j.actuator]=d->qfrc_bias[j.v]+55*(q-d->qpos[j.q])-4*d->qvel[j.v];
     }
@@ -396,7 +457,18 @@ void run(const std::string& root) {
     if(feedback.mpc_active && control.mode=="stance" && !gate.session.empty())
       gripper.closed=close;
     if(grasp) gripper.step(m,d,fingers,grip_limit);
-    else for(auto j:fingers) d->ctrl[j.actuator]=0;
+    else {
+      // No payload in the flat tracking scene. Hold the two slides closed,
+      // with bias compensation and the existing actuator force bounds.
+      gripper.closed=true;
+      gripper.step(m,d,fingers,grip_limit);
+      for(const auto& j:fingers) {
+        const auto* bounds=m->actuator_ctrlrange+2*j.actuator;
+        auto& force=d->ctrl[j.actuator];
+        force=std::clamp(force+d->qfrc_bias[j.v],std::max(-grip_limit,bounds[0]),
+                         std::min(grip_limit,bounds[1]));
+      }
+    }
     // Only this loop commits bounded torques. The ROS message mirrors that tick.
     for(int i=0;i<18;++i) {
       auto j=joints[canonical[i]];

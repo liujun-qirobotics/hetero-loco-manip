@@ -39,7 +39,9 @@ until("recover",lambda c:c.mode=="walk" and not c.mpc_active,timeout=8)
 assert actual.success and actual.evaluated==1
 assert actual.max_position_error<=.001 and actual.max_angle_error<=.008
 assert math.dist(plan.parking[:2],actual.parking[:2]) < .045
-for axis,limit in enumerate((.27,.15,.50),start=3):
+for axis,limit in enumerate((.18,.10,.25),start=3):
     assert max(abs(h[axis]) for h in history)<=limit+.001
+assert max(math.hypot(h[3],h[4]) for h in history)<=.181
+assert history[-1][2]<.03
 node.destroy_node()
 rclpy.shutdown()

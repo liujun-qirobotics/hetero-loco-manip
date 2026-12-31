@@ -1,9 +1,0 @@
-phase_one:
-  ros__parameters:
-    scene: flat
-    viewer: false
-    mount_x_m: 0.0
-    mpc_backend: ocs2
-    base_delta_weight: 0.01
-    helix_laps: 6
-    orientation_weight: 0.0

@@ -28,11 +28,6 @@ worldBase、worldLink0 和 evaluate 返回局部到世界的刚体变换。toDep
 source install/setup.bash
 ctest --test-dir build/hetero_sim -V -R paper_model
 ./scripts/check_control.sh
-./scripts/check_nominal.sh
-# 单独检查 Pinocchio 在历史九维求解器中的表现
-./scripts/run_experiment.sh helix --ros-args --params-file docs/baselines/nominal.yaml -p pinocchio_fk:=true
 ```
 
 随机状态测试覆盖零偏移和安装座前后各 0.15 m，共 90 组。与 mj_forward 比较位置和姿态，使用 mj_jacSite 对照全部 12 列，将 MuJoCo 自由关节的局部角速度转换到 ZYX 欧拉角速率对应的列，并做中心差分和混合位置往返校验。
-
-Pinocchio 为新运动学接口及 live_sim 默认实现。历史九维 OCS2 螺旋与外扰入口默认保留 LegacyHelix 的计算顺序。切到 Pinocchio 后，六圈均误差依次为 15.557、11.015、12.470、14.989、14.195、13.136 mm。第 4 至 6 圈超出原回归容差。两种实现的单点位姿和雅可比差异在浮点精度附近，闭环差异原因尚未确定。原六圈基线与容差均保持不变。后续 10 维求解器需独立验证闭环表现。

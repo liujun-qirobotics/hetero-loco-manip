@@ -78,7 +78,7 @@ bool Planner::solvePose(State& x,const Pose& goal) const {
   return false;
 }
 
-bool Planner::validate(const State& start,const Task& task,Candidate& c,bool& blocked) {
+bool Planner::validate(const State& start,const Task& task,Candidate& c,Result& stats) {
   State x=start;
   x[0]=c.parking[0]; x[1]=c.parking[1]; x[3]=c.parking[2]; x[4]=c.pitch;
   const double bearing=std::atan2(task.grasp(1,3)-x[1],task.grasp(0,3)-x[0]);
@@ -89,10 +89,10 @@ bool Planner::validate(const State& start,const Task& task,Candidate& c,bool& bl
   for(int i=0;i<=down+up;++i) {
     Pose goal=task.grasp;
     goal(2,3)+=i<=down?task.pre*(down-i)/down:task.lift*(i-down)/up;
-    if(!solvePose(x,goal)) return false;
+    if(!solvePose(x,goal)) {++stats.ikFailures;return false;}
     const State& prev=i?c.path.back():start;
     const double jump=(x.tail<6>()-prev.tail<6>()).cwiseAbs().maxCoeff();
-    if(i && jump>.20) return false;
+    if(i && jump>.20) {++stats.jumps;return false;}
     // Sample the transfer and intermediate joint angles, not just IK endpoints.
     const int n=std::max({1,int(std::ceil(jump/.08)),
         int(std::ceil((x.head<2>()-prev.head<2>()).norm()/.03)),
@@ -100,7 +100,7 @@ bool Planner::validate(const State& start,const Task& task,Candidate& c,bool& bl
     for(int j=1;j<=n;++j) {
       State s=prev+(x-prev)*(double(j)/n);
       s[3]=prev[3]+wrap(x[3]-prev[3])*j/n;
-      if(collision(s,c.clearance)) {blocked=true;return false;}
+      if(collision(s,c.clearance)) {++stats.blockedPaths;return false;}
     }
     paper_model::PoseJac J;
     Arm e=error(goal,kin.evaluate(x,&J));
@@ -135,17 +135,31 @@ Result Planner::search(const State& start,const Task& task,bool verify) {
     if((b.head<2>()-start.head<2>()).norm()>.85 || std::abs(wrap(b.z()-start[3]))>1.3) return;
     ++result.evaluated;
     Candidate best;
-    bool blocked=false;
+    const int priorBlocked=result.blockedPaths;
     for(double pitch:pitches) {
       Candidate c;
       c.parking=b; c.pitch=pitch;
-      if(validate(start,task,c,blocked) && (best.path.empty() || c.score<best.score)) best=std::move(c);
+      if(validate(start,task,c,result) && (best.path.empty() || c.score<best.score)) best=std::move(c);
     }
-    if(!best.path.empty()) result.region.push_back(std::move(best));
-    else if(blocked) ++result.collisions;
+    if(!best.path.empty()) {
+      if(task.preferFrontal && !verify) {
+        // Typical approach stops 1-3 cm short. Prefer ~45 cm actual separation.
+        const Vec3 delta=target-Vec3(b.x(),b.y(),target.z());
+        const double forward=delta.x()*std::cos(b.z())+delta.y()*std::sin(b.z());
+        const double lateral=delta.y()*std::cos(b.z())-delta.x()*std::sin(b.z());
+        best.score+=4.*std::abs(forward-.43)+2.*std::abs(lateral);
+      }
+      result.region.push_back(std::move(best));
+    }
+    else if(result.blockedPaths>priorBlocked) ++result.collisions;
   };
   evaluate(Vec3(start[0],start[1],start[3]));
   if(!verify) {
+    if(task.preferFrontal) {
+      for(double d:{.42,.43,.44,.45,.46})
+        evaluate(Vec3(target.x()-d*std::cos(task.heading),
+                      target.y()-d*std::sin(task.heading),task.heading));
+    }
     const double bearing=std::atan2(target.y()-start[1],target.x()-start[0]);
     for(double offset:{0.,-.20,.20,-.4,.4}) for(int i=0;i<=10;++i) {
       const double d=.30+.035*i,angle=bearing+offset;

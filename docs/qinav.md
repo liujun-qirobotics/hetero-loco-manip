@@ -1,4 +1,4 @@
-# 住宅单目标抓取投放
+# 住宅单目标与三目标抓取投放
 
 在本项目根目录运行一次 `./scripts/build.sh`。依赖 ROS 2 Humble、已安装的 Livox 消息包、已构建的 QiNav 和 Deploy 的 GG-CNN 环境。路径可通过 LIVOX_INSTALL、QINAV_WS、DEPLOY_ROOT 和 GGCNN_PYTHON 指定。仿真和 RViz 需要图形环境。不要同时启动 Deploy、实体驱动、其他速度发布器或真值定位脚本。
 
@@ -82,16 +82,42 @@ ros2 topic echo --once /wbc/control_state --field payload_xyz
 
 物体应位于桶心 (0.90, 2.18) 水平半径 0.145 m 内，高度在 0.06 至 0.25 m 之间。工作流结束不会重置物体。重跑前按 4、3、2、1 的顺序退出并等待各进程结束，然后重新启动和定位。
 
+## 三目标工作流
+
+新开住宅仿真并按前述步骤完成定位。终端 4 只运行以下工作流，不要先运行单苹果任务。
+
+```bash
+ros2 run nav_server workflow_bt --ros-args \
+  -p workflow_file:="$PWD/docs/examples/home_three_objects.json" \
+  -p backend:=2d -p task_id:=home_three_objects -p goto_settle_sec:=1.0
+```
+
+[三目标任务](examples/home_three_objects.json) 采用 Deploy 的物体导航点，沿用本项目苹果测试的返桶位置和 0.22 m 导航交接距离。依次抓取 Apple_01、Banana_01 和 Can_01，每件单独送入 TrashBin_01。任一动作失败时停止序列。检查本轮 log/home-*/skills.log 是否依次包含三条 verified inside bin。每次验证的是该次投放后的落点。
+
+技能通过 /sim/payload_target 选择测量对象，等待 /wbc/control_state 的 payload_id 确认。位置来自物体刚体原点，双指和地面接触汇总该刚体全部碰撞体。夹持、抬升和落桶判断只读取当前目标。香蕉使用腕部视觉估计的夹爪方向和 10 mm 下探量（TCP 目标离地至少 28 mm），苹果为 26 mm，易拉罐默认 50 mm。三目标闭环待手动验收。
+
+### 香蕉观察与抓取停车
+
+香蕉观察时以地图目标为基准，规划水平距离 51.5 cm，实测小于 50.5 cm 时停止任务。腕部观察统一限制 TCP 相对基座前伸不超过 41.4 cm，保留高度和俯视角。识别后先原地检查抓取路径。仅当返回 no_feasible_path 时，收臂回正，依据视觉点再规划一次，允许最多 15 cm 的目标位移，站稳复检通过才闭爪抓取。最终抓取距离可以小于观察距离。skills.log 中 observation_range_m 为相对地图目标的观察距离，grasp_range_m 为调整后相对视觉点的距离。
+
+重停后先恢复向下观察的腕部姿态，继续使用第一次获得的世界坐标抓取点。香蕉预抓和下降各用 240 个反馈周期插值。检查 skills.log 的 tracking 行可对比实际 TCP 高度、位置误差和最大关节跟踪偏差。
+
+住宅三物体场景下，非预期触地或站立时手指离地不足 2 mm 会锁定控制，终止本次任务。仿真保持运行，simulation.log 的 Ground protection 行给出刚体、几何体、距离和仿真时间。请先检查接触原因，再重新启动场景进行测试。
+
+## 识别结果
+
+仓库根目录 ggcnn_results 是 log/vision/ggcnn_results 的相对软链接。启动视觉节点时创建存储目录。复用 Deploy 的 GraspImages，每个获得图像的识别请求结束时保存一组代表帧，优先选择识别进度最高的最新帧。所有类别合计滚动保留最近 10 组。每组含 rgb.png、yolo26_seg.png、ggcnn.png 和 candidate.json。可用 skills.log 的 vision request 和 candidate.json 的 request_id 对应。无图像时没有归档，检查 vision.log。代表帧可能与控制器接受的帧不同。
+
 ## 边界和排查
 
-- 两个 GoToGoal 使用 QiNav 自带的 approach_handoff_m。当前半径 0.22 m，另有原生路径剩余距离、航向误差和取消确认检查。日志中的 Nav2 stopped for fine alignment 表示成功交接。单独看到 Goal canceled 不能判断是否成功。
+- GoToGoal 使用 QiNav 自带的 approach_handoff_m。当前半径 0.22 m，另有原生路径剩余距离、航向误差和取消确认检查。日志中的 Nav2 stopped for fine alignment 表示成功交接。单独看到 Goal canceled 不能判断是否成功。
 - 地图、RViz 配置和 [雷达模拟代码](../src/hetero_sim/src/navigation.hpp) 从 Deploy 复制后在本项目适配。32 × 360 束按 10 Hz 分扇区采样住宅静态几何，IMU 为 500 Hz。仿真预览点云为 /navigation/points。导航没有使用 /sim/base_pose 生成 TF，近场操作仍使用仿真机器人状态和腕部视觉，地图与场景按既有平面坐标约定对齐。
 - 旧的 check_skills.sh home 是使用真值定位和脚本调度的独立回归。不要与本流程同时启动。原生工作流从 JSON 加载，脚本不会向 QiNav 仓库写入任务文件。
 - 如果导航 Action 服务端为 0，请先确认上一轮组件容器已退出。新终端需要加载相同 ROS 域和接口包。不要在移动过程中重复发送初始位姿。
 
 ## 历史蓝色圆柱场景通过记录
 
-苹果流程尚未实测。以下为旧场景数据，复现时在终端 1 使用 --blue-can，在终端 4 改用 home_can.json。
+以下为旧场景数据，复现时在终端 1 使用 --blue-can，在终端 4 改用 home_can.json。
 
 四进程入口使用 ROS 域 120，RViz 加载 home.rviz，初始位姿由 publish_initial_pose 下发。工作流耗时约 71 s，两个导航点分别在航向误差 2.0° 和 17.8° 时由 QiNav 确认交接。视觉估计圆柱中心为 (0.7998, −0.0025, 0.0500) m。从抓取后首次进入 WALK 到桶前再次进入 STANCE 前共 1394 个状态样本，全程双指接触且未触地，中心最低 0.254 m。workflow_bt 输出 Workflow behaviour tree finished，退出码 0。约 10 s 后中心位于 (0.8308, 2.1208, 0.1042) m，水平距桶心约 91 mm。
 

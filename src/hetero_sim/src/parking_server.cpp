@@ -52,6 +52,7 @@ class Server : public rclcpp::Node {
   }
   void plan(const Service::Request& req,Service::Response& out) {
     auto x=snapshot(req.verify_only);
+    RCLCPP_INFO_STREAM(get_logger(),(req.verify_only?"verify":"plan")<<" measured xyz yaw pitch roll q = "<<x.transpose());
     if(!req.verify_only) {x[2]=.33; x[5]=0;} // nominal post-policy stance, corrected on verify
     const auto& q=req.orientation_wxyz;
     Eigen::Quaterniond rotation(q[0],q[1],q[2],q[3]);
@@ -62,7 +63,10 @@ class Server : public rclcpp::Node {
     task.pre=req.pre_height; task.lift=req.lift_height;
     if(!std::isfinite(req.target_yaw) || !(req.yaw_tolerance>=0 && req.yaw_tolerance<=mjPI))
       throw std::invalid_argument("invalid heading filter");
+    task.preferFrontal=!req.verify_only && req.yaw_tolerance>0.;
+    task.heading=req.target_yaw;
     auto result=planner.search(x,task,req.verify_only);
+    const auto beforeHeading=result.region.size();
     if(req.yaw_tolerance>0) {
       auto& region=result.region;
       region.erase(std::remove_if(region.begin(),region.end(),[&](const auto& c){
@@ -71,7 +75,14 @@ class Server : public rclcpp::Node {
     }
     out.evaluated=result.evaluated;
     out.collision_rejections=result.collisions;
-    if(result.region.empty()) {out.reason="no_feasible_path";return;}
+    if(result.region.empty()) {
+      RCLCPP_WARN_STREAM(get_logger(),"no_feasible_path verify="<<req.verify_only
+        <<" poses="<<result.evaluated<<" pitch trials rejected: ik_or_limits="<<result.ikFailures
+        <<" joint_jump="<<result.jumps<<" collision="<<result.blockedPaths
+        <<" poses rejected by yaw="<<beforeHeading);
+      out.reason="no_feasible_path";
+      return;
+    }
     for(const auto& c:result.region)
       out.region.insert(out.region.end(),c.parking.data(),c.parking.data()+3);
     const auto& c=result.region.front();

@@ -1,3 +1,4 @@
+#include "parking_speed.hpp"
 #include "whole_body_cost.hpp"
 #include "paper_constraints.hpp"
 #include <ocs2_core/initialization/DefaultInitializer.h>
@@ -6,17 +7,38 @@
 namespace whole_body {
 namespace {
 constexpr int steps=30;
+constexpr double parkingArmSpeed=.25;
 constexpr double brake=.20;
 constexpr double tolerance=1.e-5;
 
-void constraints(OptimalControlProblem& p,const Kin& k,Mode mode,bool parking,const Parameters& params) {
+// OCS2 clones constraints, so all copies read the same per-solve limits.
+class ParkingConstraint final : public StateInputConstraint {
+  std::shared_ptr<const ParkingSpeed> speed;
+ public:
+  explicit ParkingConstraint(std::shared_ptr<const ParkingSpeed> s)
+    :StateInputConstraint(ConstraintOrder::Linear),speed(std::move(s)) {}
+  ParkingConstraint* clone() const override {return new ParkingConstraint(*this);}
+  size_t getNumConstraints(double) const override {return ParkingSpeed::rows;}
+  vector_t getValue(double,const vector_t&,const vector_t& u,const PreComputation&) const override {
+    return speed->bounds-speed->normals*u.head<3>();
+  }
+  VectorFunctionLinearApproximation getLinearApproximation(double t,const vector_t& x,
+      const vector_t& u,const PreComputation& pre) const override {
+    auto l=VectorFunctionLinearApproximation::Zero(ParkingSpeed::rows,stateDim,10);
+    l.f=getValue(t,x,u,pre);
+    l.dfdu.leftCols<3>()=-speed->normals;
+    return l;
+  }
+};
+
+void constraints(OptimalControlProblem& p,const Kin& k,Mode mode,std::shared_ptr<ParkingSpeed> parking,const Parameters& params) {
   // One-sided HPIPM rows b + C z + D u >= 0.
   auto add=[&](const char* name,vector_t b,matrix_t C,matrix_t D) {
     p.inequalityConstraintPtr->add(name,std::make_unique<LinearStateInputConstraint>(b,C,D));
   };
-  Input limit=Input::Constant(arm_speed);
+  Input limit=Input::Constant(parking?parkingArmSpeed:arm_speed);
   for(int i=0;i<4;++i) limit[i]=params.limits[i];
-  if(parking) limit.head<3>()<<.27,.15,.50;
+  if(parking) p.inequalityConstraintPtr->add("parking_speed",std::make_unique<ParkingConstraint>(parking));
   limit[3]=params.plannedPitch;
   matrix_t U(20,10);
   U<<matrix_t::Identity(10,10),-matrix_t::Identity(10,10);
@@ -30,7 +52,7 @@ void constraints(OptimalControlProblem& p,const Kin& k,Mode mode,bool parking,co
     int j=mode==Mode::Walk?i:3;
     C(i,j)=D(n+i,j)=1.;
     C(n+i,j)=D(i,j)=-1.;
-    rate[i]=rate[n+i]=slew[j]*dt;
+    rate[i]=rate[n+i]=(parking?parking->acceleration[j]:slew[j])*dt;
   }
   add("reference_slew",rate,C,D);
   matrix_t F=matrix_t::Zero(12,16);
@@ -47,6 +69,7 @@ void constraints(OptimalControlProblem& p,const Kin& k,Mode mode,bool parking,co
 }
 
 struct Mpc::Impl {
+  std::shared_ptr<ParkingSpeed> speed=std::make_shared<ParkingSpeed>();
   Kin kin;
   Parameters params;
   std::shared_ptr<Reference> ref=std::make_shared<Reference>();
@@ -63,7 +86,7 @@ struct Mpc::Impl {
     const PoseCost tcp{kin,ref,mode==Mode::Stance?.23:.13};
     p.costPtr->add("tracking",std::make_unique<Stage>(tcp,mode));
     p.finalCostPtr->add("goal",std::make_unique<Terminal>(tcp));
-    constraints(p,kin,mode,parking,params);
+    constraints(p,kin,mode,parking?speed:nullptr,params);
     sqp::Settings settings;
     settings.dt=dt;
     settings.integratorType=SensitivityIntegratorType::EULER;
@@ -97,6 +120,7 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
     throw std::invalid_argument("Invalid goal or robot state");
   if(parking && (mode!=Mode::Walk || !parking->allFinite()))
     throw std::invalid_argument("Parking requires a finite WALK target");
+  if(parking) m.speed->update((measured.head<2>()-parking->head<2>()).norm(),applied.head<3>(),dt);
   if(!m.solver || change || mode!=m.model->mode()) m.configure(mode,parking!=nullptr);
   m.ref->park=parking!=nullptr;
   if(parking) m.ref->parking=*parking;
@@ -109,6 +133,13 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
   if(future.size()>steps) throw std::invalid_argument("Preview exceeds horizon");
   for(const auto& xyz:future) if(!xyz.allFinite() || xyz.z()<.02)
     throw std::invalid_argument("Invalid preview point");
+  m.ref->reachWeight=(mode==Mode::Walk && !parking)?m.params.reachWeight:0.;
+  if(!out.warm && m.ref->reachWeight>0) {
+    // Capture once per continuous task. A rolling target would follow the drift.
+    const Pose start=m.kin.evaluate(measured);
+    m.ref->reach=Eigen::Rotation2Dd(-measured[3])*
+      (start.translation().head<2>()-measured.head<2>());
+  }
   m.ref->future=future;
   m.ref->goal=goal;
   if(guidance && (mode!=Mode::Stance || !(std::abs(guidance->pitch)<=pitchLimit) ||
@@ -129,8 +160,8 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
     w.inputTrajectory_[i+1][3]=std::clamp(w.inputTrajectory_[i+1][3],-pitchLimit,pitchLimit);
     Input u=m.model->project(z,w.inputTrajectory_[i+1]);
     if(parking) {
-      const Vec cap(.27,.15,.50);
-      u.head<3>()=u.head<3>().cwiseMax(-cap).cwiseMin(cap);
+      u.head<3>()=m.speed->seed(z.head<3>(),u.head<3>(),dt);
+      u.tail<6>()=u.tail<6>().cwiseMax(-parkingArmSpeed).cwiseMin(parkingArmSpeed);
     }
     u.tail<6>()=u.tail<6>().cwiseMax((m.kin.lower-z.tail<6>())/brake)
                            .cwiseMin((m.kin.upper-z.tail<6>())/brake);
@@ -155,7 +186,10 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
     Input u=p.inputTrajectory_[i];
     out.bound=std::max({out.bound,(m.model->project(z,u)-u).lpNorm<Eigen::Infinity>(),std::abs(u[3])-pitchLimit,
                         paper_model::arm_violation(m.kin,z.tail<6>()+brake*u.tail<6>())});
-    if(parking) out.bound=std::max(out.bound,(u.head<3>().cwiseAbs()-Vec(.27,.15,.50)).maxCoeff());
+    if(parking) out.bound=std::max({out.bound,
+        u.tail<6>().cwiseAbs().maxCoeff()-parkingArmSpeed,
+        (m.speed->normals*u.head<3>()-m.speed->bounds).maxCoeff(),
+        ((u.head<3>()-z.head<3>()).cwiseAbs()-m.speed->acceleration*dt).maxCoeff()});
     expected=m.model->step(z,u);
     w.inputTrajectory_[i]=u;
   }

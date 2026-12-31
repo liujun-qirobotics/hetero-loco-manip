@@ -17,6 +17,7 @@ float64 mpc_orientation_error
 float64 mpc_bound_violation
 float64 mpc_defect
 # MuJoCo task instrumentation, valid only in the grasp scene
+string payload_id
 bool payload_present
 float64[3] payload_xyz
 bool bilateral

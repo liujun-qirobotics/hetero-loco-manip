@@ -17,6 +17,8 @@ struct Reference {
     if(index<=0 || future.empty()) return goal.translation();
     return future[std::min<size_t>(index,future.size())-1];
   }
+  double reachWeight=0;
+  Eigen::Vector2d reach=Eigen::Vector2d::Zero();
   bool park=false;
   bool guided=false;
   double pitch=0;
@@ -29,7 +31,30 @@ struct PoseCost {
   std::shared_ptr<const Reference> ref;
   double scale=.13;  // equivalent TCP lever arm, m/rad
   ScalarFunctionQuadraticApproximation evaluate(const vector_t& z,bool derivatives,double time=0) const {
-    auto a=ScalarFunctionQuadraticApproximation::Zero(16,0);
+    auto a=ScalarFunctionQuadraticApproximation::Zero(stateDim,0);
+    if(ref->park) {
+      // Hold the measured entry posture in joint space, independent of world TCP.
+      const Arm error=z.tail<6>()-ref->posture;
+      constexpr double weightArm=.04;
+      a.f=.5*weightArm*error.squaredNorm();
+      if(derivatives) {
+        a.dfdx.tail<6>()=weightArm*error;
+        a.dfdxx.diagonal().tail<6>().setConstant(weightArm);
+      }
+      // Add world XY and shortest-angle yaw to both stage and terminal costs.
+      Vec d(z[baseIndex]-ref->parking.x(),z[baseIndex+1]-ref->parking.y(),
+            std::remainder(z[baseIndex+3]-ref->parking.z(),2*std::acos(-1.)));
+      const Vec weight(8.,8.,.65);
+      a.f+=.5*d.dot(weight.cwiseProduct(d));
+      if(derivatives) {
+        constexpr int index[]={baseIndex,baseIndex+1,baseIndex+3};
+        for(int i=0;i<3;++i) {
+          a.dfdx[index[i]]+=weight[i]*d[i];
+          a.dfdxx(index[i],index[i])+=weight[i];
+        }
+      }
+      return a;
+    }
     paper_model::PoseJac J;
     Pose p=kin.evaluate(z.tail<12>(),derivatives?&J:nullptr);
     const Eigen::AngleAxisd angle(p.linear()*ref->goal.linear().transpose());
@@ -46,24 +71,25 @@ struct PoseCost {
       a.dfdx.tail<12>()=J.transpose()*e;
       a.dfdxx.bottomRightCorner<12,12>()=J.transpose()*J;
     }
-    if(ref->guided) {
-      const double e=z[8]-ref->pitch;
-      a.f+=.5*e*e;
-      if(derivatives) {a.dfdx[8]+=e; a.dfdxx(8,8)+=1;}
-    }
-    if(ref->park) {
-      // Add world XY and shortest-angle yaw to both stage and terminal costs.
-      Vec d(z[4]-ref->parking.x(),z[5]-ref->parking.y(),
-            std::remainder(z[7]-ref->parking.z(),2*std::acos(-1.)));
-      const Vec weight(8.,8.,.65);
-      a.f+=.5*d.dot(weight.cwiseProduct(d));
+    if(ref->reachWeight>0) {
+      // Actual horizontal TCP offset in heading axes. Leave height, world
+      // translation and absolute yaw free. Reuse the translational FK Jacobian.
+      const Eigen::Matrix2d H=Eigen::Rotation2Dd(-z[baseIndex+3]).toRotationMatrix();
+      const Eigen::Vector2d offset=H*(p.translation().head<2>()-z.segment<2>(baseIndex));
+      const Eigen::Vector2d residual=offset-ref->reach;
+      a.f+=.5*ref->reachWeight*residual.squaredNorm();
       if(derivatives) {
-        constexpr int index[]={4,5,7};
-        for(int i=0;i<3;++i) {
-          a.dfdx[index[i]]+=weight[i]*d[i];
-          a.dfdxx(index[i],index[i])+=weight[i];
-        }
+        Eigen::Matrix<double,2,12> D=H*J.topRows<2>();
+        D.leftCols<2>()-=H;
+        D.col(3)+=Eigen::Vector2d(offset.y(),-offset.x());
+        a.dfdx.tail<12>()+=ref->reachWeight*D.transpose()*residual;
+        a.dfdxx.bottomRightCorner<12,12>()+=ref->reachWeight*D.transpose()*D;
       }
+    }
+    if(ref->guided) {
+      const double e=z[baseIndex+4]-ref->pitch;
+      a.f+=.5*e*e;
+      if(derivatives) {a.dfdx[baseIndex+4]+=e; a.dfdxx(baseIndex+4,baseIndex+4)+=1;}
     }
     return a;
   }
@@ -106,10 +132,10 @@ class Stage final : public StateInputCost {
   Stage* clone() const override {return new Stage(*this);}
   ScalarFunctionQuadraticApproximation evaluate(const vector_t& z,const vector_t& u,bool derivatives,double time=0) const {
     auto p=tcp.evaluate(z,derivatives,time);
-    const double posture_weight=tcp.ref->guided?.005:.00015;
+    const double posture_weight=tcp.ref->park?0.:(tcp.ref->guided?.005:.00015);
     const Arm q=z.tail<6>()-tcp.ref->posture;
     const Memory diff=u.head<4>()-z.head<4>();
-    auto a=ScalarFunctionQuadraticApproximation::Zero(16,10);
+    auto a=ScalarFunctionQuadraticApproximation::Zero(stateDim,10);
     a.f=p.f+.5*(posture_weight*q.squaredNorm()+u.dot(effort.cwiseProduct(u))+
                 diff.dot(delta.cwiseProduct(diff)));
     if(derivatives) {

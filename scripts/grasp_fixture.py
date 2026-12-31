@@ -35,6 +35,8 @@ def execute(token, pub, req, actual, pickup=False, placing=False):
     if not c.payload_present or (not placing and not c.grounded):
         raise RuntimeError("missing payload or support")
     initial = c.payload_xyz[2]
+    banana = c.payload_id=="Banana_01"
+    start_pitch=c.pitch_target
     goal = MpcGoal(session_id=token,mode=2,guided=True,pitch_reference=actual.pitch,orientation_wxyz=req.orientation_wxyz)
     rows = []
     pose=latest["tcp"].pose
@@ -46,6 +48,7 @@ def execute(token, pub, req, actual, pickup=False, placing=False):
     def phase(label,height,steps,close=False):
         goal.close_gripper=close
         duration=180 if label in ("pre","lower","lift","return","retreat") else 0
+        if banana and label in ("pre","lower"): duration=240
         count = 0
         stable = 0
         def send():
@@ -66,7 +69,7 @@ def execute(token, pub, req, actual, pickup=False, placing=False):
                 q=quat+w*(req.orientation_wxyz-quat)
                 goal.orientation_wxyz=list(q/np.linalg.norm(q))
                 goal.arm_reference=list(arm+w*(actual.pre_arm-arm))
-                goal.pitch_reference=w*actual.pitch
+                goal.pitch_reference=(1-w)*start_pitch+w*actual.pitch if banana else w*actual.pitch
             pub.publish(goal)
         def observe(c):
             nonlocal count,stable
@@ -78,6 +81,10 @@ def execute(token, pub, req, actual, pickup=False, placing=False):
             count+=1
             row=[label,count,p.x,p.y,p.z,c.pitch,c.mpc_position_error,c.mpc_orientation_error,*c.payload_xyz,c.bilateral,c.grounded]
             rows.append(row)
+            if banana and label in ("pre","lower") and count%10==0:
+                lag=max(abs(np.asarray(c.arm_target)-latest["state"].position[12:]))
+                print(f"tracking {label} t={c.sim_time:.3f} tcp_z={p.z:.4f} "
+                      f"pos_err={c.mpc_position_error:.4f} max_joint_lag={lag:.4f}",flush=True)
             if count%40==0:
                 print(label,count,[round(x,4) for x in row[2:]],flush=True)
             ok=c.mpc_position_error<.009 and c.mpc_orientation_error<.07

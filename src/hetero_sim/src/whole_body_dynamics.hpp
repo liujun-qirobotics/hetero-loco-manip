@@ -7,7 +7,8 @@ namespace whole_body {
 using Physical=paper_model::State;
 using Input=Eigen::Matrix<double,10,1>;  // body vx, vy, yaw rate, pitch setpoint, arm rates
 using Memory=Eigen::Vector4d;
-using State=Eigen::Matrix<double,16,1>;  // previous applied reference, then physical state
+inline constexpr int baseIndex=4, armIndex=10, stateDim=16;
+using State=Eigen::Matrix<double,stateDim,1>;  // previous applied reference, then physical state
 enum class Mode { Walk, Stance };
 constexpr double dt=paper_model::sample_period_s;
 // Reserve tracking headroom below the low-level pitch command limit.
@@ -18,6 +19,7 @@ struct Parameters {
   double stance_pitch_tau;
   std::array<double,4> limits=magnitude;
   double plannedPitch=planned_pitch_limit;
+  double reachWeight=0.;  // Optional WALK tracking regularizer.
   void useGuide() {
     plannedPitch=guide_planned_pitch;
     walk.height=.33;

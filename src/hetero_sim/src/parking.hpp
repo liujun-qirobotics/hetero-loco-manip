@@ -10,6 +10,8 @@ using paper_model::Pose;
 struct Task {
   Pose grasp=Pose::Identity();
   double pre=.10,lift=.15;
+  bool preferFrontal=false;
+  double heading=0.;
 };
 struct Candidate {
   Vec3 parking;
@@ -20,6 +22,7 @@ struct Candidate {
 struct Result {
   std::vector<Candidate> region;
   int evaluated=0,collisions=0;
+  int ikFailures=0,jumps=0,blockedPaths=0;
 };
 class Planner {
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model;
@@ -30,7 +33,7 @@ class Planner {
   std::array<int,6> arm{};
   bool collision(const State& x,double& clearance);
   bool solvePose(State& x,const Pose& goal) const;
-  bool validate(const State& start,const Task& task,Candidate& c,bool& blocked);
+  bool validate(const State& start,const Task& task,Candidate& c,Result& stats);
  public:
   explicit Planner(const mjModel* scene,bool guide=false);
   Result search(const State& start,const Task& task,bool verify_only=false);
