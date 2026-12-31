@@ -1,0 +1,28 @@
+# World-frame grasp_tcp pose. Heights are relative to the grasp, in metres.
+float64[3] position
+float64[4] orientation_wxyz
+float64 pre_height
+float64 lift_height
+# Verify only the current, stationary base, without sampling alternatives.
+bool verify_only
+---
+bool success
+string reason
+uint32 evaluated
+uint32 collision_rejections
+# Flat list of feasible (world x, world y, yaw) triples sorted by score.
+float64[] region
+float64[3] parking
+float64 score
+float64 pitch
+float64[6] pre_arm
+float64[6] grasp_arm
+float64[6] lift_arm
+float64 joint_margin
+# Minimum detected clearance, capped at 20 mm.
+float64 clearance
+float64 max_position_error
+float64 max_angle_error
+# Intermediate WALK TCP reference, not a grasp command.
+float64[3] approach_position
+float64[4] approach_orientation_wxyz

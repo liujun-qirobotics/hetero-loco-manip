@@ -14,6 +14,10 @@ class Controller {
   Pose target=Pose::Identity();
   std::string token;
   uint8_t mode=0;
+  bool park=false;
+  bool guided=false;
+  Guidance guidance;
+  Eigen::Vector3d parking=Eigen::Vector3d::Zero();
  public:
   Controller(const Kin& k,Parameters p):solver(k,p),kin(k),walk(Mode::Walk,p),stance(Mode::Stance,p) {}
   void clear() {token.clear();solver.reset();}
@@ -22,7 +26,8 @@ class Controller {
     const auto& q=g.orientation_wxyz;
     Eigen::Quaterniond rot(q[0],q[1],q[2],q[3]);
     Eigen::Map<const Eigen::Vector3d> pos(g.position.data());
-    if(!pos.allFinite() || pos.z()<.02 || !rot.coeffs().allFinite() ||
+    const Eigen::Map<const Eigen::Vector3d> base(g.parking_xy_yaw.data());
+    if((g.park && (g.mode!=Goal::WALK || !base.allFinite())) || !pos.allFinite() || pos.z()<.02 || !rot.coeffs().allFinite() ||
        std::abs(rot.norm()-1)>.001 || (g.mode!=Goal::WALK && g.mode!=Goal::STANCE)) {
       gate.cancel(g.session_id);
       gate.reason="invalid_goal";
@@ -34,6 +39,11 @@ class Controller {
     heartbeat.mode=g.mode;
     if(!gate.input("skill",heartbeat,now)) return false;
     if(token!=g.session_id || mode!=g.mode) solver.reset();
+    park=g.park;
+    guided=g.guided;
+    guidance.pitch=g.pitch_reference;
+    guidance.arm=Eigen::Map<const paper_model::Arm>(g.arm_reference.data());
+    parking=base;
     token=g.session_id;
     mode=g.mode;
     target.translation()=pos;
@@ -58,7 +68,7 @@ class Controller {
     Memory prev;
     prev<<h.velocity[0],h.velocity[1],h.velocity[2],h.pitch_ref;
     const auto& dynamics=standing?stance:walk;
-    const auto result=solver.solve(dynamics.mode(),x,prev,target);
+    const auto result=solver.solve(dynamics.mode(),x,prev,target,park?&parking:nullptr,guided?&guidance:nullptr);
     auto cmd=motionCommand(dynamics,dynamics.initialize(x,prev),result.u,token);
     const auto tcp=kin.evaluate(x);
     f.mpc_position_error=(tcp.translation()-target.translation()).norm();

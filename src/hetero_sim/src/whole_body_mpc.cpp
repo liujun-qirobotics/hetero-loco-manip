@@ -9,13 +9,14 @@ constexpr int steps=30;
 constexpr double brake=.20;
 constexpr double tolerance=1.e-5;
 
-void constraints(OptimalControlProblem& p,const Kin& k,Mode mode) {
+void constraints(OptimalControlProblem& p,const Kin& k,Mode mode,bool parking) {
   // One-sided HPIPM rows b + C z + D u >= 0.
   auto add=[&](const char* name,vector_t b,matrix_t C,matrix_t D) {
     p.inequalityConstraintPtr->add(name,std::make_unique<LinearStateInputConstraint>(b,C,D));
   };
   Input limit=Input::Constant(arm_speed);
   for(int i=0;i<4;++i) limit[i]=magnitude[i];
+  if(parking) limit.head<3>()<<.27,.15,.50;
   limit[3]=planned_pitch_limit;
   matrix_t U(20,10);
   U<<matrix_t::Identity(10,10),-matrix_t::Identity(10,10);
@@ -54,7 +55,7 @@ struct Mpc::Impl {
   PrimalSolution warm;
   bool valid=false;
   Impl(const Kin& k,Parameters p):kin(k),params(p) {}
-  void configure(Mode mode) {
+  void configure(Mode mode,bool parking) {
     solver.reset();
     model=std::make_unique<Dynamics>(mode,params);
     OptimalControlProblem p;
@@ -62,7 +63,7 @@ struct Mpc::Impl {
     const PoseCost tcp{kin,ref,mode==Mode::Stance?.23:.13};
     p.costPtr->add("tracking",std::make_unique<Stage>(tcp,mode));
     p.finalCostPtr->add("goal",std::make_unique<Terminal>(tcp));
-    constraints(p,kin,mode);
+    constraints(p,kin,mode,parking);
     sqp::Settings settings;
     settings.dt=dt;
     settings.integratorType=SensitivityIntegratorType::EULER;
@@ -83,16 +84,21 @@ Mpc::Mpc(const Kin& k,Parameters p):impl(std::make_unique<Impl>(k,p)) {}
 Mpc::~Mpc()=default;
 void Mpc::reset() {impl->valid=false;}
 
-Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,const Pose& goal) {
+Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,const Pose& goal,const Eigen::Vector3d* parking,const Guidance* guidance) {
   auto& m=*impl;
   Solution out;
-  out.warm=m.valid && m.model->mode()==mode;
+  const bool change=m.ref->park!=(parking!=nullptr);
+  out.warm=m.valid && !change && m.model->mode()==mode;
   reset();
   if(!goal.matrix().allFinite() || !goal.linear().isUnitary(1e-6) || goal.linear().determinant()<0 ||
       !measured.allFinite() || !applied.allFinite() ||
       paper_model::arm_violation(m.kin,measured.tail<6>())>.01)
     throw std::invalid_argument("Invalid goal or robot state");
-  if(!m.solver || mode!=m.model->mode()) m.configure(mode);
+  if(parking && (mode!=Mode::Walk || !parking->allFinite()))
+    throw std::invalid_argument("Parking requires a finite WALK target");
+  if(!m.solver || change || mode!=m.model->mode()) m.configure(mode,parking!=nullptr);
+  m.ref->park=parking!=nullptr;
+  if(parking) m.ref->parking=*parking;
   Physical x=measured;
   // Soft contacts at a joint stop can place the measured angle just outside the model.
   x.tail<6>()=x.tail<6>().cwiseMax(m.kin.lower).cwiseMin(m.kin.upper);
@@ -100,7 +106,12 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
   for(int i=0;i<4;++i) if(std::abs(initial[i])>(i==3?planned_pitch_limit:magnitude[i])+1e-8)
     throw std::invalid_argument("Waiting for reference to enter the admissible box");
   m.ref->goal=goal;
-  if(!out.warm) m.ref->posture=x.tail<6>();
+  if(guidance && (mode!=Mode::Stance || !(std::abs(guidance->pitch)<=planned_pitch_limit) ||
+      !guidance->arm.allFinite() || paper_model::arm_violation(m.kin,guidance->arm)>0))
+    throw std::invalid_argument("Invalid stance posture");
+  if(guidance) {m.ref->pitch=guidance->pitch;m.ref->posture=guidance->arm;}
+  else if(!out.warm || m.ref->guided) m.ref->posture=x.tail<6>();
+  m.ref->guided=guidance!=nullptr;
   auto& w=m.warm;
   w.timeTrajectory_.resize(steps+1);
   w.stateTrajectory_.resize(steps+1);
@@ -112,6 +123,10 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
     if(i==steps) break;
     w.inputTrajectory_[i+1][3]=std::clamp(w.inputTrajectory_[i+1][3],-planned_pitch_limit,planned_pitch_limit);
     Input u=m.model->project(z,w.inputTrajectory_[i+1]);
+    if(parking) {
+      const Vec cap(.27,.15,.50);
+      u.head<3>()=u.head<3>().cwiseMax(-cap).cwiseMin(cap);
+    }
     u.tail<6>()=u.tail<6>().cwiseMax((m.kin.lower-z.tail<6>())/brake)
                            .cwiseMin((m.kin.upper-z.tail<6>())/brake);
     w.inputTrajectory_[i]=u;
@@ -135,6 +150,7 @@ Solution Mpc::solve(Mode mode,const Physical& measured,const Memory& applied,con
     Input u=p.inputTrajectory_[i];
     out.bound=std::max({out.bound,(m.model->project(z,u)-u).lpNorm<Eigen::Infinity>(),std::abs(u[3])-planned_pitch_limit,
                         paper_model::arm_violation(m.kin,z.tail<6>()+brake*u.tail<6>())});
+    if(parking) out.bound=std::max(out.bound,(u.head<3>().cwiseAbs()-Vec(.27,.15,.50)).maxCoeff());
     expected=m.model->step(z,u);
     w.inputTrajectory_[i]=u;
   }

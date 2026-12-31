@@ -1,0 +1,6 @@
+<mujoco>
+  <include file="flat.xml"/>
+  <worldbody>
+    <geom name="barrier" type="box" pos=".8 0 .11" size=".09 .09 .11"/>
+  </worldbody>
+</mujoco>

@@ -1,6 +1,6 @@
 # Go2 + Piper 分层控制仿真
 
-ROS 2 Humble / C++17 / MuJoCo / Pinocchio / OCS2 SQP。已完成 [Phase 3 双模式全身 MPC](docs/mpc.md)。实时入口支持移动伸臂、站立低头及世界系末端位姿跟踪。历史 9 维螺旋实验独立保留。后续可达性停车、视觉抓取与 QiNav 联调见 [总体设计与阶段验收](docs/architecture.md)。
+ROS 2 Humble / C++17 / MuJoCo / Pinocchio / OCS2 SQP。已接入 [Phase 3 双模式全身 MPC](docs/mpc.md)、[Phase 4 抓取可达性与停车规划](docs/parking.md) 和 [Phase 5 已知目标抓取](docs/grasp.md)。实时入口支持移动伸臂、站立低头及世界系末端位姿跟踪。历史 9 维螺旋实验独立保留。后续视觉抓取与 QiNav 联调见 [总体设计与阶段验收](docs/architecture.md)。
 
 ## 构建与运行
 
@@ -8,6 +8,8 @@ ROS 2 Humble / C++17 / MuJoCo / Pinocchio / OCS2 SQP。已完成 [Phase 3 双模
 
 ```bash
 ./scripts/build.sh
+./scripts/check_parking.sh    # 搜索、WALK 接近、站稳复检，可加 --viewer
+./scripts/check_grasp.sh --viewer  # 自主接近、抓取、实际离地、放回与收臂
 ./scripts/check_mpc.sh        # 10 维闭环自动验收，可加 --viewer 观察仿真
 ./scripts/check_control.sh  # 自动联调，结束后退出
 ./scripts/check_dynamics.sh  # 双模式导数验证与 MuJoCo 站立回放

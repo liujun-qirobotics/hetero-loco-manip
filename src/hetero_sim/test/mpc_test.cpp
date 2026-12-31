@@ -22,8 +22,16 @@ int main(int argc,char** argv) {
   z<<.01,.02,.03,.04,x;
   const Input u=Input::LinSpaced(-.08,.1);
   for(auto mode:{Mode::Walk,Mode::Stance}) {
+    ref->park=mode==Mode::Walk;
+    ref->guided=mode==Mode::Stance;
+    ref->pitch=.12;
+    ref->parking=Vec(.3,.1,x[3]+2*std::acos(-1.)-.01);
     Stage stage({kin,ref},mode);
     auto a=stage.evaluate(z,u,true);
+    if(ref->park) {
+      ref->parking[2]-=2*std::acos(-1.);
+      CHECK(std::abs(stage.evaluate(z,u,false).f-a.f)<1e-12);
+    }
     CHECK(std::abs(stage.evaluate(z,u,false).f-a.f)<1e-12);
     for(int i=0;i<26;++i) {
       State dz=State::Zero();
@@ -46,6 +54,12 @@ int main(int argc,char** argv) {
     }
     CHECK((kin.evaluate(y.tail<12>()).translation()-ref->goal.translation()).norm()<initial*.5);
   }
+  Guidance guide;
+  guide.arm=x.tail<6>(); guide.pitch=.13;
+  CHECK(mpc.solve(Mode::Stance,x,Memory::Zero(),ref->goal,nullptr,&guide).u.head<3>().isZero());
+  guide.pitch=.3;
+  try {mpc.solve(Mode::Stance,x,Memory::Zero(),ref->goal,nullptr,&guide);return 3;}
+  catch(const std::invalid_argument&) {}
   Physical bad=x;
   bad[6]=kin.upper[0]+.05;
   try {mpc.solve(Mode::Stance,bad,Memory::Zero(),ref->goal);return 2;}

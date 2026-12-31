@@ -10,7 +10,7 @@
 
 using Mat = Eigen::Matrix<double,3,3,Eigen::RowMajor>;
 using Frame = std::vector<float>;
-struct Joint { int actuator, q, v, id; };
+#include "joints.hpp"
 
 class Policy {
   Ort::Env env{ORT_LOGGING_LEVEL_WARNING,"go2"};

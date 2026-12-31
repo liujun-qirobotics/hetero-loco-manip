@@ -11,6 +11,10 @@ using Vec=paper_model::Vec3;
 // Solver clones share a reference updated only between synchronous solves.
 struct Reference {
   Pose goal=Pose::Identity();
+  bool park=false;
+  bool guided=false;
+  double pitch=0;
+  Vec parking=Vec::Zero();
   Arm posture=Arm::Zero();
 };
 
@@ -36,6 +40,25 @@ struct PoseCost {
       a.dfdx.tail<12>()=J.transpose()*e;
       a.dfdxx.bottomRightCorner<12,12>()=J.transpose()*J;
     }
+    if(ref->guided) {
+      const double e=z[8]-ref->pitch;
+      a.f+=.5*e*e;
+      if(derivatives) {a.dfdx[8]+=e; a.dfdxx(8,8)+=1;}
+    }
+    if(ref->park) {
+      // Add world XY and shortest-angle yaw to both stage and terminal costs.
+      Vec d(z[4]-ref->parking.x(),z[5]-ref->parking.y(),
+            std::remainder(z[7]-ref->parking.z(),2*std::acos(-1.)));
+      const Vec weight(8.,8.,.65);
+      a.f+=.5*d.dot(weight.cwiseProduct(d));
+      if(derivatives) {
+        constexpr int index[]={4,5,7};
+        for(int i=0;i<3;++i) {
+          a.dfdx[index[i]]+=weight[i]*d[i];
+          a.dfdxx(index[i],index[i])+=weight[i];
+        }
+      }
+    }
     return a;
   }
 };
@@ -60,7 +83,6 @@ class Stage final : public StateInputCost {
   PoseCost tcp;
   Input effort;
   Memory delta;
-  static constexpr double posture_weight=.00015;
  public:
   Stage(PoseCost c,Mode mode):tcp(std::move(c)) {
     effort<<.001,.002,.004,.0008,.001,.001,.001,.001,.001,.001;
@@ -78,6 +100,7 @@ class Stage final : public StateInputCost {
   Stage* clone() const override {return new Stage(*this);}
   ScalarFunctionQuadraticApproximation evaluate(const vector_t& z,const vector_t& u,bool derivatives) const {
     auto p=tcp.evaluate(z,derivatives);
+    const double posture_weight=tcp.ref->guided?.005:.00015;
     const Arm q=z.tail<6>()-tcp.ref->posture;
     const Memory diff=u.head<4>()-z.head<4>();
     auto a=ScalarFunctionQuadraticApproximation::Zero(16,10);

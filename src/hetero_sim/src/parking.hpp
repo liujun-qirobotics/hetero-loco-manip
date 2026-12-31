@@ -1,0 +1,37 @@
+#pragma once
+#include "paper_kinematics.hpp"
+#include <vector>
+
+namespace parking {
+using paper_model::State;
+using paper_model::Arm;
+using paper_model::Vec3;
+using paper_model::Pose;
+struct Task {
+  Pose grasp=Pose::Identity();
+  double pre=.10,lift=.15;
+};
+struct Candidate {
+  Vec3 parking;
+  double score=0,pitch=0,margin=10,clearance=.020,position_error=0,angle_error=0;
+  std::vector<State> path;
+  size_t grasp_index=0;
+};
+struct Result {
+  std::vector<Candidate> region;
+  int evaluated=0,collisions=0;
+};
+class Planner {
+  std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model;
+  std::unique_ptr<mjData,decltype(&mj_deleteData)> data;
+  paper_model::Kinematics kin;
+  int base,mount;
+  std::array<int,6> arm{};
+  bool collision(const State& x,double& clearance);
+  bool solvePose(State& x,const Pose& goal) const;
+  bool validate(const State& start,const Task& task,Candidate& c,bool& blocked);
+ public:
+  explicit Planner(const mjModel* scene);
+  Result search(const State& start,const Task& task,bool verify_only=false);
+};
+}

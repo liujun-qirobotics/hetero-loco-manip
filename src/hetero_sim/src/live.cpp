@@ -1,3 +1,4 @@
+#include "walk_level.hpp"
 #include "robot_control.hpp"
 #include "mpc_control.hpp"
 #include "coordinator.hpp"
@@ -71,9 +72,10 @@ void run(const std::string& root) {
       res->success=true;
       res->message=gate.reason;
     });
+  const bool grasp=node->declare_parameter("grasp",false);
   char error[1024]{};
   std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
-      mj_loadXML((root+"/model/flat.xml").c_str(),nullptr,error,sizeof(error)),mj_deleteModel);
+      mj_loadXML((root+(grasp?"/model/grasp.xml":"/model/flat.xml")).c_str(),nullptr,error,sizeof(error)),mj_deleteModel);
   auto m=model.get();
   if(!m) throw std::runtime_error(error);
   std::unique_ptr<mjData,decltype(&mj_deleteData)> data(mj_makeData(m),mj_deleteData);
@@ -86,7 +88,12 @@ void run(const std::string& root) {
   Frame target=stand,landing=stand;
   double activated=-1;
   paper_model::Kinematics kin(m);
-  whole_body::Controller mpc(kin,whole_body::Parameters::load(root+"/config/paper_nominal.yaml"));
+  const bool leveling=node->declare_parameter("walk_level",true);
+  WalkLevel level;
+  auto params=whole_body::Parameters::load(root+"/config/paper_nominal.yaml");
+  if(leveling) params.walk.pitch=0;
+  whole_body::Controller mpc(kin,params);
+  bool close=false;
   auto skill=node->create_subscription<Motion>("wbc/input/motion",1,[&](const Motion& cmd){
     auto id=gate.session;
     if(gate.input("skill",cmd,seconds())) mpc.clear();
@@ -94,7 +101,7 @@ void run(const std::string& root) {
   });
   auto goals=node->create_subscription<whole_body::Goal>("wbc/input/mpc_goal",1,[&](const whole_body::Goal& g){
     auto id=gate.session;
-    mpc.accept(g,gate,seconds());
+    if(mpc.accept(g,gate,seconds())) close=g.close_gripper && g.mode==whole_body::Goal::STANCE;
     if(gate.session.empty()) notify(id,wbc::SkillInterruption::WBC_INACTIVE);
   });
   Motion u;
@@ -114,6 +121,9 @@ void run(const std::string& root) {
     d->qpos[joints.back().q]=feedback.arm_target[i];
   }
   const int base=lookup(m,mjOBJ_BODY,"base_link"), ground=lookup(m,mjOBJ_GEOM,"ground");
+  const int payload=grasp?lookup(m,mjOBJ_GEOM,"payload_box"):-1;
+  const int pads[]={lookup(m,mjOBJ_BODY,"link7"),lookup(m,mjOBJ_BODY,"link8")};
+  const Joint fingers[]={joint(m,"finger1"),joint(m,"finger2")};
   const int tcp=lookup(m,mjOBJ_SITE,"grasp_tcp");
   constexpr int canonical[]{3,4,5,0,1,2,9,10,11,6,7,8,12,13,14,15,16,17};
   wbc::RobotState state;
@@ -135,15 +145,26 @@ void run(const std::string& root) {
     const Mat rot=Eigen::Map<Mat>(d->xmat+9*base);
     const Vec pos=Eigen::Map<Vec>(d->xpos+3*base);
     const double pitch=std::asin(std::clamp(-rot(2,0),-1.,1.));
+    feedback.payload_present=grasp;
+    if(grasp) std::copy_n(d->geom_xpos+3*payload,3,feedback.payload_xyz.begin());
+    bool touch[2]={};
+    feedback.grounded=false;
     std::set<int> touching;
     for(int i=0;i<d->ncon;++i) {
       int a=d->contact[i].geom1,b=d->contact[i].geom2;
+      if(grasp && (a==payload || b==payload)) {
+        const int other=a==payload?b:a;
+        feedback.grounded|=other==ground;
+        for(int k=0;k<2;++k) touch[k]|=m->geom_bodyid[other]==pads[k];
+        continue;
+      }
       if(a!=ground && b!=ground) continue;
       int g=a==ground?b:a;
       if(std::find(feet.begin(),feet.end(),g)==feet.end())
         throw std::runtime_error("Unexpected ground contact");
       touching.insert(g);
     }
+    feedback.bilateral=touch[0] && touch[1];
     if(!pos.allFinite() || !rot.allFinite() || pos.z()<.16 || std::abs(pitch)>.8)
       throw std::runtime_error("Invalid base feedback");
     feedback.linear_speed=Eigen::Map<Vec>(d->qvel).norm();
@@ -181,7 +202,11 @@ void run(const std::string& root) {
     const double blend=activated<0?0.:ramp((t-activated)/.5);
     if(blend==1.) control.step(u,t,dt,pitch,feedback.linear_speed<.09 && feedback.angular_speed<.25,touching.size());
     if(previous!=control.mode) {
-      if(control.mode=="landing") landing=target;
+      if(control.mode=="landing"){
+        landing=target;
+        for(int i=0;i<12;i++)landing[i]+=level.offset(i);
+        level={};
+      }
       if(control.mode=="stance") {
         anchored_at=t;
         initial_pitch=pitch;
@@ -197,6 +222,8 @@ void run(const std::string& root) {
     }
     if(!control.ready() && t-control.since>6.) throw std::runtime_error("Handoff timeout: "+control.mode);
     const auto& v=control.velocity;
+    if(leveling && blend==1. && (control.mode=="walk" || control.mode=="brake")) level.update(pitch,dt);
+    if(control.anchored() && t-anchored_at>=.2) level={};
     if(control.mode=="landing") {
       double w=ramp(t-control.since);
       for(int i=0;i<12;++i) target[i]=(1-w)*landing[i]+w*policy.home[i];
@@ -207,7 +234,7 @@ void run(const std::string& root) {
     for(int i=0;i<12;++i) {
       auto j=joints[i];
       double hold=(i%3==2?75.:60.)*(stand[i]-d->qpos[j.q])-5*d->qvel[j.v];
-      double walk=policy.kp[i]*(target[i]-d->qpos[j.q])-policy.kd[i]*d->qvel[j.v];
+      double walk=policy.kp[i]*(target[i]+level.offset(i)-d->qpos[j.q])-policy.kd[i]*d->qvel[j.v];
       d->ctrl[j.actuator]=(1-blend)*hold+blend*walk;
     }
     if(control.anchored()) {
@@ -228,6 +255,14 @@ void run(const std::string& root) {
       }
       d->ctrl[j.actuator]=d->qfrc_bias[j.v]+55*(q-d->qpos[j.q])-4*d->qvel[j.v];
     }
+    if(grasp && control.anchored()) {
+      bool grip=close && feedback.mpc_active && control.mode=="stance" && !gate.session.empty();
+      for(int i=0;i<2;++i) {
+        auto j=fingers[i];
+        double goal=(i?-1:1)*(grip?-.005:.041);
+        d->ctrl[j.actuator]=std::clamp(450*(goal-d->qpos[j.q])-4*d->qvel[j.v],-5.,5.);
+      }
+    } else for(auto j:fingers) d->ctrl[j.actuator]=0;
     // Only this loop commits bounded torques. The ROS message mirrors that tick.
     for(int i=0;i<18;++i) {
       auto j=joints[canonical[i]];
