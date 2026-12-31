@@ -1,0 +1,10 @@
+<mujoco model="Go2 wrist perception">
+  <include file="home.xml"/>
+  <worldbody>
+    <body name="payload" pos=".8 0 .051">
+      <freejoint/>
+      <geom name="payload_box" type="cylinder" size=".024 .05" mass=".05"
+            condim="4" friction="1.3 .005 .0001" rgba=".04 .2 .95 1"/>
+    </body>
+  </worldbody>
+</mujoco>

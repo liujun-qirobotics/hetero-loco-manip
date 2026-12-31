@@ -1,6 +1,12 @@
 # Go2 + Piper 分层控制仿真
 
-ROS 2 Humble / C++17 / MuJoCo / Pinocchio / OCS2 SQP。已接入 [Phase 3 双模式全身 MPC](docs/mpc.md)、[Phase 4 抓取可达性与停车规划](docs/parking.md) 和 [Phase 5 已知目标抓取](docs/grasp.md)。实时入口支持移动伸臂、站立低头及世界系末端位姿跟踪。历史 9 维螺旋实验独立保留。后续视觉抓取与 QiNav 联调见 [总体设计与阶段验收](docs/architecture.md)。
+[D3-3 站立平衡与动态行走](docs/guide.md) 已接入。默认使用 RL，Guide 支持手柄控制站立、对角小跑和机械臂。
+
+手柄单独测试见 [遥操与按键映射](teleop.md)，运行 `./scripts/run_mujoco.sh --teleop-only`。
+
+ROS 2 Humble / C++17 / MuJoCo / Pinocchio / OCS2 SQP。已接入 [Phase 3 双模式全身 MPC](docs/mpc.md)、[Phase 4 抓取可达性与停车规划](docs/parking.md) 和 [Phase 5 已知目标抓取](docs/grasp.md)。实时入口支持移动伸臂、站立低头及世界系末端位姿跟踪。历史 9 维螺旋实验独立保留。已接入 [Phase 6 QiNav 操作技能与腕部视觉](docs/skills.md)。单目标运输见 [Phase 7 携物与住宅导航](docs/transport.md)，阶段验收见 [总体设计与阶段验收](docs/architecture.md)。
+
+住宅单目标联调见 [四终端启动与验收](docs/qinav.md)。使用 QiNav 原生导航、点云定位和 workflow_bt。
 
 ## 构建与运行
 
@@ -10,6 +16,7 @@ ROS 2 Humble / C++17 / MuJoCo / Pinocchio / OCS2 SQP。已接入 [Phase 3 双模
 ./scripts/build.sh
 ./scripts/check_parking.sh    # 搜索、WALK 接近、站稳复检，可加 --viewer
 ./scripts/check_grasp.sh --viewer  # 自主接近、抓取、实际离地、放回与收臂
+VIEWER=true ./scripts/check_skills.sh qinav  # 原版 QiNav 操作叶节点、腕部 GG-CNN、物理抓放
 ./scripts/check_mpc.sh        # 10 维闭环自动验收，可加 --viewer 观察仿真
 ./scripts/check_control.sh  # 自动联调，结束后退出
 ./scripts/check_dynamics.sh  # 双模式导数验证与 MuJoCo 站立回放

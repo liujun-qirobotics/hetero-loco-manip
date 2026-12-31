@@ -25,13 +25,15 @@ def ready(token):
     local=delta+2*np.cross(v,np.cross(v,delta)-q.w*delta)
     measured=[local[0],local[1],p.z]
     print("WBC link0 xy, world z",measured,flush=True)
-    assert np.linalg.norm(np.array(measured)-[.45,0.,.578])<.02
+    if np.linalg.norm(np.array(measured)-[.45,0.,.578])>=.02:
+        raise RuntimeError("ready pose error")
     return dict(arm=latest["state"].position[12:].tolist(),position=measured)
 
 
-def execute(token, pub, req, actual):
+def execute(token, pub, req, actual, pickup=False, placing=False):
     c = latest["control"]
-    assert c.payload_present and c.grounded
+    if not c.payload_present or (not placing and not c.grounded):
+        raise RuntimeError("missing payload or support")
     initial = c.payload_xyz[2]
     goal = MpcGoal(session_id=token,mode=2,guided=True,pitch_reference=actual.pitch,orientation_wxyz=req.orientation_wxyz)
     rows = []
@@ -79,6 +81,8 @@ def execute(token, pub, req, actual):
             if count%40==0:
                 print(label,count,[round(x,4) for x in row[2:]],flush=True)
             ok=c.mpc_position_error<.009 and c.mpc_orientation_error<.07
+            if label=="close" and count>=100 and not c.bilateral:
+                raise RuntimeError("missing bilateral gripper contact")
             if close: ok=ok and c.bilateral
             if label=="lift": ok=ok and not c.grounded and c.payload_xyz[2]>initial+.06
             if label=="release": ok=ok and not c.bilateral and c.grounded
@@ -86,10 +90,13 @@ def execute(token, pub, req, actual):
             return count>=max(steps,duration+20) and stable>=20
         until(label,observe,send,timeout=10)
     z=req.position[2]
-    phase("pre",z+req.pre_height,145)
-    phase("lower",z,90)
-    phase("close",z,40,True)
-    phase("lift",z+req.lift_height,100,True)
+    if not placing:
+        phase("pre",z+req.pre_height,145)
+        phase("lower",z,90)
+        phase("close",z,40,True)
+        phase("lift",z+req.lift_height,100,True)
+        if pickup:
+            return goal
     phase("return",z,150,True)
     phase("release",z,35)
     phase("retreat",z+req.pre_height,150)

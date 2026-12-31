@@ -18,44 +18,8 @@ plan = call(service,req)
 print(plan.reason,plan.evaluated,plan.collision_rejections,len(plan.region)//3,list(plan.parking),plan.pitch,flush=True)
 assert plan.success and len(plan.region)>=3 and plan.joint_margin>=.03
 token = start()
-motion = MotionCommand(session_id=token, mode=1)
-samples = []
-until("activation", lambda c: c.mode=="walk" and c.owner=="skill",lambda:skill.publish(motion))
-until("settle",lambda c: samples.append(c) or len(samples)>=50,lambda:skill.publish(motion))
-working_pose=None
-if sys.argv[3]=="true":
-    from grasp_fixture import ready
-    working_pose=ready(token)
-goal = MpcGoal(session_id=token,mode=1,park=True,parking_xy_yaw=plan.parking,
-               position=plan.approach_position,orientation_wxyz=plan.approach_orientation_wxyz)
-history = []
-
-def reached(c):
-    if c.reason in ("mpc_failure","invalid_goal","timeout"):
-        raise RuntimeError(c.reason)
-    if not c.mpc_active:
-        return False
-    p = latest["base"].pose.position
-    remaining = math.hypot(p.x-plan.parking[0],p.y-plan.parking[1])
-    history.append([p.x,p.y,remaining,*c.base_velocity,c.pitch,*latest["state"].position[12:].tolist()])
-    if len(history)%25==0:
-        print("approach", [round(v,4) for v in history[-1]],flush=True)
-    return remaining<.045 and c.linear_speed<.18
-
-until("approached",reached,lambda:pub.publish(goal),timeout=10)
-brake = MotionCommand(session_id=token,mode=1)
-settling = []
-until("brake",lambda c: settling.append(c) or len(settling)>=45,lambda:skill.publish(brake))
-hold = MotionCommand(session_id=token,mode=2)
-stable = []
-def parked(c):
-    if c.mode!="stance" or c.support_count!=4 or c.linear_speed>=.06 or c.angular_speed>=.20:
-        stable.clear()
-    else:
-        stable.append(c)
-    return len(stable)>=12
-
-until("parked",parked,lambda:skill.publish(hold),timeout=9)
+from approach_skill import approach
+working_pose,history,hold=approach(token,plan,pub,sys.argv[3]=="true")
 req.verify_only=True
 actual=call(service,req)
 print(actual.reason,list(actual.parking),actual.pitch,actual.max_position_error,actual.max_angle_error,flush=True)

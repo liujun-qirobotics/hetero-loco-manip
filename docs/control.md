@@ -36,7 +36,7 @@ ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist '{linear: {x: 0.15}}'
 | sim/base_pose | 世界系 PoseStamped |
 | sim/tcp_pose | Pinocchio 计算的世界系 grasp_tcp 位姿，见 [Phase 3A](kinematics.md) |
 
-Deploy 的 legged_wbc_interfaces 原样复制到 src。策略内部 FL、FR、RL、RR，外部 FR、FL、RR、RL，每腿 hip、thigh、calf，之后为 joint1 到 joint6。优先使用本工作区接口，避免同时启动 Deploy。控制状态与 Deploy 的 wbc/status 语义不同。TaskTarget、Action、视觉和完整会话适配留到 Phase 6。
+Deploy 的 legged_wbc_interfaces 原样复制到 src。策略内部 FL、FR、RL、RR，外部 FR、FL、RR、RL，每腿 hip、thigh、calf，之后为 joint1 到 joint6。优先使用本工作区接口，避免同时启动 Deploy。控制状态与 Deploy 的 wbc/status 语义不同。Action 和视觉接入见 [Phase 6](skills.md)，内部沿用本项目的 MpcGoal 与 MotionCommand。
 
 ## 交接与限制
 

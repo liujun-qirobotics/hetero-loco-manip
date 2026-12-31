@@ -1,3 +1,4 @@
+#include "gripper.hpp"
 #include "selection_path.hpp"
 #include "viewer.hpp"
 #include "paper_solver.hpp"
@@ -61,8 +62,17 @@ int run(const std::string& root,const std::string& experiment,const std::string&
     mj_resetData(m,d);
   }
   std::unique_ptr<Viewer> viewer;
-  if(visual) viewer=std::make_unique<Viewer>(m);
+  if(visual) viewer=std::make_unique<Viewer>(
+      m,node->declare_parameter<std::string>("viewport.mode","chase"),
+      node->declare_parameter("viewport.distance",2.8),
+      node->declare_parameter("viewport.elevation",-24.));
   const int wrist=picking?lookup(m,mjOBJ_BODY,"link6"):-1;
+  Gripper gripper;
+  Joint fingers[2]{};
+  if(picking) {
+    fingers[0]=joint(m,"finger1");
+    fingers[1]=joint(m,"finger2");
+  }
   std::unique_ptr<PickTask> pick_task;
   if(picking) pick_task=std::make_unique<PickTask>(m);
   Policy policy(root+"/policy");
@@ -364,11 +374,8 @@ int run(const std::string& root,const std::string& experiment,const std::string&
           auto j=arm[i];
           arm_torque[i]=d->qfrc_bias[j.v]+8*(std::clamp(speed[i],-1.5,1.5)-d->qvel[j.v]);
         }
-        for(int i=0;i<2;++i) {
-          auto finger=joint(m,i?"finger2":"finger1");
-          double opening=pick_task->closed?-.005:.041;
-          d->ctrl[finger.actuator]=450*((i?-1:1)*opening-d->qpos[finger.q])-4*d->qvel[finger.v];
-        }
+        gripper.closed=pick_task->closed;
+        gripper.step(m,d,fingers);
       }
       if(age>=4.5 && age<=5) {goal_error=(tip-goal).norm(); reached=reached && goal_error<.025 && contact.size()==4 && other_ground==0 && std::abs(pitch-pitch_ref)<.04;}
       if(!picking && age>=9) {
@@ -401,7 +408,7 @@ int run(const std::string& root,const std::string& experiment,const std::string&
       rosgraph_msgs::msg::Clock clock;
       clock.clock=msg.header.stamp; clock_pub->publish(clock);
       if(viewer) {
-        if(!viewer->render(m,d,helix && mode=="helix"?ref.data():nullptr,tip.data())) throw std::runtime_error("Viewer closed");
+        if(!viewer->render(m,d,base,helix && mode=="helix"?ref.data():nullptr,tip.data())) throw std::runtime_error("Viewer closed");
         std::this_thread::sleep_until(wall_start+std::chrono::duration<double>(t));
       }
     }

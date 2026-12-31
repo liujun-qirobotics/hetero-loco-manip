@@ -5,6 +5,9 @@ float64 pre_height
 float64 lift_height
 # Verify only the current, stationary base, without sampling alternatives.
 bool verify_only
+# Optional world heading filter. A zero tolerance disables filtering.
+float64 target_yaw
+float64 yaw_tolerance
 ---
 bool success
 string reason

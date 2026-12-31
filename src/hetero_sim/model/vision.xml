@@ -1,0 +1,15 @@
+<mujoco model="Go2 wrist perception">
+  <include file="flat.xml"/>
+  <asset>
+    <texture name="neutral" type="2d" builtin="checker" width="512" height="512"
+             rgb1=".42 .42 .42" rgb2=".58 .58 .58"/>
+    <material name="neutral_floor" texture="neutral" texrepeat="3 3" texuniform="true"/>
+  </asset>
+  <worldbody>
+    <body name="payload" pos=".8 0 .051">
+      <freejoint/>
+      <geom name="payload_box" type="cylinder" size=".024 .05" mass=".05"
+            condim="4" friction="1.3 .005 .0001" rgba=".04 .2 .95 1"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -60,7 +60,15 @@ class Server : public rclcpp::Node {
     task.grasp.translation()=Eigen::Map<const Vec3>(req.position.data());
     task.grasp.linear()=rotation.normalized().toRotationMatrix();
     task.pre=req.pre_height; task.lift=req.lift_height;
-    const Result result=planner.search(x,task,req.verify_only);
+    if(!std::isfinite(req.target_yaw) || !(req.yaw_tolerance>=0 && req.yaw_tolerance<=mjPI))
+      throw std::invalid_argument("invalid heading filter");
+    auto result=planner.search(x,task,req.verify_only);
+    if(req.yaw_tolerance>0) {
+      auto& region=result.region;
+      region.erase(std::remove_if(region.begin(),region.end(),[&](const auto& c){
+        return std::abs(std::remainder(c.parking[2]-req.target_yaw,2*mjPI))>req.yaw_tolerance;
+      }),region.end());
+    }
     out.evaluated=result.evaluated;
     out.collision_rejections=result.collisions;
     if(result.region.empty()) {out.reason="no_feasible_path";return;}

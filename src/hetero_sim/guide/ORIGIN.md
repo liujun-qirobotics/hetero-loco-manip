@@ -1,0 +1,9 @@
+# Guide core
+
+Adapted from [quadruped_ros2_control, humble](https://github.com/legubiao/quadruped_ros2_control/tree/a808acbd0bdb9d298d07de3c954010e3d57a15f6/controllers/unitree_guide_controller) by biao, under Apache-2.0. See LICENSE.
+
+The modified guide.cpp and guide.hpp port the contact transitions and timing from src/gait/WaveGenerator.cpp, foot placement from FeetEndCalc.cpp and cycloidal interpolation from GaitGenerator.cpp. We use simulation seconds, explicit initialization, array inputs instead of ROS/KDL, and interpolate endpoint height. Only all-stance and trot are supported. The period and biases come from UnitreeGuideController.cpp. Fixed joint PD uses the default gains in UnitreeGuideController.h with our Go2 FixStand angles. The local joint order is FL FR RL RR, upstream FR FL RR RL. The ROS controller plugin and estimator are not included.
+
+D3-2 adapts src/control/BalanceCtrl.cpp and src/FSM/StateBalanceTest.cpp by tlab-uav. The modified balance.cpp and src/guide_stance.cpp use live MuJoCo subtree properties, world-frame contact Jacobians, gyroscopic correction, contact checks and fallback to fixed PD. Forces and contacts stay in the same local leg order throughout the allocation. The copied src/quadProgpp files retain upstream notices. QuadProg++.cc adds a 128-iteration guard. See quadProgpp/LICENSE (MIT, https://github.com/liuq/QuadProgpp/blob/master/LICENSE).
+
+D3-3 adapts src/FSM/StateTrotting.cpp from the same Humble revision in src/guide_stance.cpp. It uses the ported wave, touchdown and cycloid routines, world-frame Cartesian swing gains 400/10, and damped differential joint feedback in place of KDL position IK. The Go2 + Piper integration uses a 60% stance fraction, 65 mm clearance, local command slew limits, measured contacts with brief planned support during touchdown, and D3-2 vertical and attitude feedback.
